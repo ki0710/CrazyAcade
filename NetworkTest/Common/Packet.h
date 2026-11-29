@@ -28,7 +28,9 @@ enum class PacketType : std::uint16_t {
     SC_MATCH_CANCEL = 14,
     CS_SELECT = 15,
     SC_PLAYER_STATE = 16,
-    SC_BOMB_STATE = 17
+    SC_BOMB_STATE = 17,
+    CS_RESYNC = 18,
+    SC_FULL_STATE = 19
 };
 
 // Host-order values only. Never transmit sizeof(PacketHeader) bytes.
