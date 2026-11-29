@@ -8,6 +8,59 @@ using System.Threading;
 
 public static partial class NetworkIntegrationTests
 {
+    static BroadcastFrame ReadRecovery(NetworkStream stream, bool delayed) {
+        Stopwatch deadline = Stopwatch.StartNew();
+        for (;;) {
+            BroadcastFrame frame = BroadcastRead(stream, deadline, delayed);
+            Check(frame.Match == 1, "recovery match identity");
+            if (frame.Type == 19) return frame;
+            Check(frame.Type == 16 || frame.Type == 17 || frame.Type == 7 || frame.Type == 9,
+                  "unexpected recovery stream packet");
+        }
+    }
+    public static void RunRecovery(string directory) {
+        using (App server = new App(Path.Combine(directory, "Server.exe"))) {
+            server.Wait("Server listening");
+            using (TcpClient first = Connect()) using (TcpClient second = Connect()) {
+                NetworkStream a = first.GetStream(), b = second.GetStream();
+                Send(a, 1, 0, 0, 1, 0, 18); Receive(a, 2); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 18); Receive(b, 2); Receive(b, 3); Receive(a, 3);
+                Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
+                byte[] initialPositions = BroadcastStart(a, b, 1);
+                // Both clients ask at nearly the same time; one does not read immediately.
+                Thread t1 = new Thread(() => Send(a, 18, 1));
+                Thread t2 = new Thread(() => Send(b, 18, 1));
+                t1.Start(); t2.Start(); t1.Join(); t2.Join();
+                BroadcastFrame firstState = ReadRecovery(a, false);
+                Thread.Sleep(200);
+                BroadcastFrame delayedState = ReadRecovery(b, true);
+                foreach (BroadcastFrame frame in new[] { firstState, delayedState }) {
+                    byte[] p = frame.Payload;
+                    Check(p.Length > 31 + 18 + 10 && p[4] == 0, "full-state layout and playing phase");
+                    int mapLength = (p[29] << 8) | p[30];
+                    Check(p[31] == 2 && p.Length >= 31 + mapLength + 28, "City map included");
+                    int playerOffset = 31 + mapLength;
+                    for (int n = 4; n < 18; ++n)
+                        Check(p[playerOffset + n] == initialPositions[n], "recovered player position");
+                    int bombOffset = playerOffset + 18;
+                    Check(p[bombOffset + 8] == 0 && p[bombOffset + 9] == 0, "initial Bomb list empty");
+                }
+                Check(Convert.ToBase64String(firstState.Payload, 5, 24) ==
+                      Convert.ToBase64String(delayedState.Payload, 5, 24), "both pickup counts agree");
+                // A movement broadcast still arrives after the recovery responses.
+                Send(a, 8, 1, Input(8, 1));
+                Stopwatch timer = Stopwatch.StartNew();
+                bool moved = false;
+                while (!moved) {
+                    BroadcastFrame frame = BroadcastRead(a, timer);
+                    if (frame.Type == 16 && BroadcastWord(frame.Payload, 0) > BroadcastWord(initialPositions, 0)) moved = true;
+                }
+                Check(moved, "broadcast continues after recovery");
+            }
+            server.Stop();
+        }
+        Console.WriteLine("PASS: two live TCP clients, concurrent full-state requests, delayed read and subsequent Broadcast");
+    }
     sealed class BroadcastFrame {
         public int Type;
         public uint Match;
@@ -68,8 +121,8 @@ public static partial class NetworkIntegrationTests
             using (TcpClient first = Connect())
             using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 16); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 16); Check(Receive(b, 2)[0] == 2, "second slot");
+                Send(a, 1, 0, 0, 1, 0, 18); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 18); Check(Receive(b, 2)[0] == 2, "second slot");
                 Receive(b, 3); Receive(a, 3);
                 // Reuse the existing guaranteed City movement lane, independent of random obstacles.
                 Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
@@ -141,7 +194,7 @@ public static partial class NetworkIntegrationTests
                 }
                 using (TcpClient replacement = Connect()) {
                     NetworkStream fresh = replacement.GetStream();
-                    Send(fresh, 1, 0, 0, 1, 0, 16);
+                    Send(fresh, 1, 0, 0, 1, 0, 18);
                     byte[] welcome = Receive(fresh, 2);
                     Check(welcome.Length == 1 && welcome[0] == slowId, "new connection must reuse free slot");
                     byte[] room = Receive(fresh, 3), peerRoom = Receive(healthy, 3);
