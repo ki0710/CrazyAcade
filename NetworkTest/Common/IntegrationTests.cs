@@ -152,7 +152,7 @@ public static partial class NetworkIntegrationTests
         using (TcpClient raw = Connect()) {
             NetworkStream stream = raw.GetStream();
             if (approved) {
-                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 17});
+                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 18});
                 stream.Write(hello, 0, hello.Length);
                 Check(Receive(stream, 2)[0] == 1, "Input test player not approved");
                 CheckRoomState(Receive(stream, 3), 1, 0, 0);
@@ -237,7 +237,7 @@ public static partial class NetworkIntegrationTests
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 2}), 3);
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 3}), 3);
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 4}), 3);
-            ErrorCase(Frame(1, 1, new byte[] {0, 1, 0, 17}), 2);
+            ErrorCase(Frame(1, 1, new byte[] {0, 1, 0, 18}), 2);
             ErrorCase(Frame(2, 0, new byte[] {1}), 2);
             ErrorCase(Frame(1, 0, new byte[] {0}), 2);
             byte[] badLength = Frame(1, 0, new byte[0]); badLength[3] = 9;
@@ -274,6 +274,7 @@ public static partial class NetworkIntegrationTests
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 14}), 3);
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 15}), 3);
             ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 16}), 3);
+            ErrorCase(Frame(1, 0, new byte[] {0, 1, 0, 17}), 3);
             RequestErrorCase(server, new byte[0], 0, true, 15);
             RequestErrorCase(server, new byte[] {1}, 0, true, 15);
             RequestErrorCase(server, new byte[] {2, 0, 1}, 0, true, 15);
@@ -294,7 +295,7 @@ public static partial class NetworkIntegrationTests
             mark = server.Mark;
             using (TcpClient raw = Connect()) {
                 NetworkStream stream = raw.GetStream();
-                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 17});
+                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 18});
                 // Multiple writes exercise the live accumulated receive path.
                 for (int i = 0; i < hello.Length; ++i) stream.Write(hello, i, 1);
                 Check(Receive(stream, 2)[0] == 1, "Fragmented HELLO not accepted");
@@ -310,7 +311,7 @@ public static partial class NetworkIntegrationTests
             server.Wait("SC_ROOM_STATE: count=0", mark);
             using (TcpClient raw = Connect()) {
                 NetworkStream stream = raw.GetStream();
-                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 17});
+                byte[] hello = Frame(1, 0, new byte[] {0, 1, 0, 18});
                 stream.Write(hello, 0, 3);
                 raw.Client.Shutdown(SocketShutdown.Send);
                 Check(Receive(stream, 4)[1] == 2, "Truncated EOF not rejected");
@@ -538,10 +539,10 @@ public static partial class NetworkIntegrationTests
             server.Wait("Server listening");
             using (TcpClient first = Connect()) {
                 NetworkStream a = first.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 17); Receive(a, 2); Receive(a, 3);
+                Send(a, 1, 0, 0, 1, 0, 18); Receive(a, 2); Receive(a, 3);
                 using (TcpClient second = Connect()) {
                     NetworkStream b = second.GetStream();
-                    Send(b, 1, 0, 0, 1, 0, 17); Receive(b, 2); Receive(b, 3); Receive(a, 3);
+                    Send(b, 1, 0, 0, 1, 0, 18); Receive(b, 2); Receive(b, 3); Receive(a, 3);
                     Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
                     Send(a, 11, 0, 1); Receive(a, 3); Receive(b, 3);
                     Send(b, 11, 0, 1); Receive(a, 3); Receive(b, 3);
@@ -599,10 +600,10 @@ public static partial class NetworkIntegrationTests
             server.Wait("Server listening");
             using (TcpClient first = Connect()) {
                 NetworkStream a = first.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 17); Receive(a, 2); Receive(a, 3);
+                Send(a, 1, 0, 0, 1, 0, 18); Receive(a, 2); Receive(a, 3);
                 using (TcpClient second = Connect()) {
                     NetworkStream b = second.GetStream();
-                    Send(b, 1, 0, 0, 1, 0, 17); Receive(b, 2); Receive(b, 3); Receive(a, 3);
+                    Send(b, 1, 0, 0, 1, 0, 18); Receive(b, 2); Receive(b, 3); Receive(a, 3);
                     Send(b, 11, 0, 1); Receive(a, 3); Receive(b, 3);
                     // Both-ready then SELECT in one accumulated read: no loading tick in between.
                     byte[] ready = Frame(11, 0, new byte[] {1});

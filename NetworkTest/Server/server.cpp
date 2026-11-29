@@ -4,6 +4,7 @@
 #include "../Common/MapItemSync.h"
 #include "../Common/PlayerMovement.h"
 #include "../Common/BombSync.h"
+#include "../Common/FullState.h"
 #include "../Common/CriticalSection.h"
 #include <ws2tcpip.h>
 #include <algorithm>
@@ -120,6 +121,7 @@ struct Client : Session {
     bool writeShutdown = false;
     bool readClosed = false;
     Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
+    Clock::time_point nextResync{};
 };
 
 class Room {
@@ -145,6 +147,8 @@ public:
     std::vector<ServerBomb> bombs;
     std::deque<int> pendingBombs;
     std::uint32_t nextBombId = 1, bombSequence = 0;
+    std::uint32_t fullStateSequence = 0;
+    int pickupCounts[2][3]{};
     std::vector<std::uint8_t> lastBombBody;
 
     explicit Room(int stage = 1) {
@@ -215,7 +219,10 @@ public:
                 events.push_back(EncodeItemCollected(cell.x, cell.y, kCityClockItem, i + 1, abilities));
             } else {
                 const int item = CollectBasicItem(tile, abilities);
-                if (item) events.push_back(EncodeItemCollected(cell.x, cell.y, item, i + 1, abilities));
+                if (item) {
+                    if (pickupCounts[i][item - 1] < INT_MAX) ++pickupCounts[i][item - 1];
+                    events.push_back(EncodeItemCollected(cell.x, cell.y, item, i + 1, abilities));
+                }
             }
         }
         return timeChanged;
@@ -483,6 +490,8 @@ public:
             pendingBombs.clear();
             nextBombId = 1;
             bombSequence = 0;
+            fullStateSequence = 0;
+            for (auto& counts : pickupCounts) for (int& count : counts) count = 0;
             lastBombBody.clear();
             phase = Phase::Loading;
             slots[0]->loaded = slots[1]->loaded = false;
@@ -528,6 +537,36 @@ public:
             unsigned(first), unsigned(second), unsigned(map), unsigned(color1), unsigned(color2), unsigned(host));
     }
     void Handle(Client& client, const Packet& packet) {
+        if (packet.header.packetType == PacketType::CS_RESYNC) {
+            if (client.playerId < 1 || client.playerId > 2 ||
+                slots[client.playerId - 1] != &client || !packet.payload.empty() ||
+                !packet.header.matchId || packet.header.matchId > matchId) {
+                Reject(client, ErrorCode::BadRequest);
+                return;
+            }
+            const auto now = Clock::now();
+            if (packet.header.matchId != matchId || (phase != Phase::Playing && phase != Phase::Finished) ||
+                now < client.nextResync || fullStateSequence == (std::numeric_limits<std::uint32_t>::max)()) return;
+            FullState state;
+            state.sequence = fullStateSequence + 1;
+            state.finished = phase == Phase::Finished;
+            state.map = mapItems;
+            for (int i = 0; i < 2; ++i)
+                for (int j = 0; j < 3; ++j) state.pickupCounts[i][j] = pickupCounts[i][j];
+            state.players = PlayerFrame{moveTick, {players[0].position, players[1].position}};
+            state.bombs.tick = moveTick;
+            state.bombs.sequence = bombSequence;
+            const auto elapsed = static_cast<std::uint64_t>(
+                std::chrono::duration_cast<std::chrono::milliseconds>(now - gameEpoch).count());
+            for (const auto& bomb : bombs) state.bombs.bombs.push_back(ViewBomb(bomb, elapsed));
+            const auto payload = EncodeFullState(state);
+            if (!payload.empty()) {
+                ++fullStateSequence;
+                client.nextResync = now + std::chrono::seconds(1);
+                Queue(client, PacketType::SC_FULL_STATE, payload, matchId);
+            }
+            return;
+        }
         if (packet.header.packetType == PacketType::CS_SELECT) {
             if (client.playerId < 1 || client.playerId > 2 ||
                 slots[client.playerId - 1] != &client || packet.header.matchId != 0 ||

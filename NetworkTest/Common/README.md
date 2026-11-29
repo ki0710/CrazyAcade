@@ -1,5 +1,64 @@
 # NetworkTest packet connection
 
+## Full-state recovery (November 29, protocol 18)
+
+Build the server, console client and game from this same revision. Protocol 18
+includes the City hit event introduced in protocol 17 and the recovery packets.
+It is not wire compatible with protocol 16 or 17. Existing packet numbers and
+their payloads are unchanged; City hit kind 7 is inside SC_EVENT, whereas
+CS_RESYNC and SC_FULL_STATE are packet types 18 and 19.
+
+The GUI requests CS_RESYNC (18, empty payload, current matchId) every three
+seconds during or after a match; F5 requests it immediately. The console client
+can request it with Q. The main server loop accepts at most one request per
+connection per second and ignores requests for an older match. It sends one
+SC_FULL_STATE (19) to the requester without interrupting normal Broadcast.
+The frame contains a big-endian uint32 recovery sequence, uint8 finished flag,
+six big-endian uint32 pickup counts (P1 then P2, three item types each), a
+big-endian uint16 map snapshot length, the existing map snapshot, the existing
+18-byte player frame, and the existing variable-length Bomb frame. The header
+contains matchId. The map snapshot includes obstacles, items, abilities and
+the Forest, City or Ice state. The two active slots are known from the room
+state. The elapsed match clock itself and transient hit animations are not
+server state in this branch; City remaining time, train and falling items are
+included. Recovery does not rejoin a disconnected player into a match: the
+existing policy cancels the match and returns the survivor to the lobby.
+
+Decode validates the entire replacement before applying it. The client ignores
+older matches, repeated recovery sequences and snapshots older than its latest
+player tick or Bomb sequence. Map and Bomb lists replace the client view, so
+absent items and Bombs are removed. The server's existing TCP FIFO output queue
+orders snapshots with incremental events; no cross-connection packet reordering
+is assumed. The receive threads continue to enqueue packets, while only the
+server loop reads and changes game state. Full recovery is not an online rematch.
+
+After build.cmd, run the additional live loopback test in PowerShell. It checks
+concurrent recovery, delayed reads, a City Bomb hit and the recovered City state:
+
+```powershell
+Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs
+[NetworkIntegrationTests]::RunRecovery((Join-Path (Get-Location) 'NetworkTest/Common/build'))
+```
+
+For a manual GUI check, build Debug x64 and run from the repository root:
+
+```powershell
+& .\NetworkTest\Common\build\Server.exe
+# In another terminal, from the same repository root:
+$gui = Join-Path (Get-Location) 'Output\bin_debug'
+1..2 | ForEach-Object { Start-Process (Join-Path $gui 'CrazyArcade.exe') -WorkingDirectory $gui -ArgumentList '--online','127.0.0.1' }
+```
+
+Choose a stage with 1/2/3 in the host window, use A/D for color, and
+press R in both windows. Move with WASD and place Bombs with Space. Compare
+positions, obstacles, exposed/collected items, Bombs and theme state on both
+screens before and after pressing F5 on each window; repeat after waiting for
+automatic recovery. In City, check that a train or Bomb hit still blinks the
+victim and updates the displayed time across a recovery. Close one window during play and check that the survivor
+returns to the lobby. Relaunch the closed window, ready both and confirm a new
+match starts; this tests lobby reconnection, not mid-match rejoining. Stop the
+server with Enter. Visual behavior and two-PC latency require human observation.
+
 The Winsock test programs use the shared framing and I/O utilities
 (port 9000, client 127.0.0.1). The test server generates one forest map with
 the game's board initializer and sends its state when both clients are ready.
@@ -211,7 +270,7 @@ connect; subsequent communication uses nonblocking sockets.
 ## CrazyArcade online movement and Bomb/Ice combat
 
 Build Server.exe, Client.exe and CrazyArcade.exe from the same revision
-(protocol **17**). Run Server.exe on the host, then run
+(protocol **18**). Run Server.exe on the host, then run
 `CrazyArcade.exe --online <server IPv4>` on each PC. `--online` alone uses
 127.0.0.1:9000; launching without arguments keeps the local game.
 
@@ -283,7 +342,7 @@ size limit. Unknown packet types and invalid lengths are rejected.
 
 | Type | Value | Payload |
 | --- | --- | --- |
-| CS_HELLO | 1 | gameVersion uint16 (1), protocolVersion uint16 (17) |
+| CS_HELLO | 1 | gameVersion uint16 (1), protocolVersion uint16 (18) |
 | SC_WELCOME | 2 | playerId uint8 (1 or 2) |
 | SC_ROOM_STATE | 3 | count, P1 ready, P2 ready, map, P1 color, P2 color, hostId (uint8 each) |
 | SC_ERROR | 4 | errorCode uint16 |

@@ -18,6 +18,9 @@ int CaptureSend(SOCKET socket, const char* bytes, int size, int) {
 #define main ForestPickupTestServerMain
 #include "../Server/server.cpp"
 #undef main
+#define main RecoveryTestClientMain
+#include "../Client/client.cpp"
+#undef main
 
 namespace {
 void Check(bool ok, const char* reason) {
@@ -473,6 +476,117 @@ void ForestCombatAndFinish() {
           "Forest deposit and result remain authoritative");
     Check(finish.Tick(40).empty(), "finished game does not publish another result or pickup");
 }
+
+void FullRecovery() {
+    TestRoom test;
+    auto& room = test.room;
+    init_board_Forest(room.mapItems.board);
+    room.gameEpoch = Clock::now();
+    room.moveTick = 12;
+    room.bombSequence = 1;
+    room.mapItems.board[6][5].obstacle = 0;
+    room.mapItems.board[6][5].item = 2;
+    test.MoveTo(0, 5, 6);
+    test.MoveTo(1, 12, 6);
+    std::vector<std::vector<std::uint8_t>> events;
+    room.CollectItems(events);
+    Check(room.pickupCounts[0][1] == 1 && room.mapItems.board[6][5].item == 0,
+          "authoritative pickup count is recorded");
+    Check(TryPlaceBomb(room.bombs, room.nextBombId, 1, room.players[0],
+        room.mapItems.abilities[0], room.mapItems.board, 0), "place recovery Bomb");
+    Packet request;
+    request.header.packetType = PacketType::CS_RESYNC;
+    request.header.matchId = room.matchId;
+    room.Handle(*room.slots[0], request);
+    room.Handle(*room.slots[0], request); // Duplicate is rate limited.
+    room.Handle(*room.slots[1], request);
+    FullState decoded[2];
+    Packet firstResponse;
+    for (int i = 0; i < 2; ++i) {
+        Check(room.slots[i]->Flush(), "flush recovery");
+        auto& wire = wireBySocket[room.slots[i]->socket];
+        ReceiveBuffer buffer;
+        Check(buffer.Append(wire.data(), wire.size()), "buffer recovery");
+        wire.clear();
+        Packet response;
+        Check(buffer.TryExtract(response) == ExtractResult::PacketReady &&
+              response.header.packetType == PacketType::SC_FULL_STATE && response.header.matchId == room.matchId &&
+              ReadFullState(response.payload, decoded[i]), "decode full recovery response");
+        Check(buffer.TryExtract(response) == ExtractResult::NeedMoreData && !buffer.HasIncompletePacket(),
+              "one response per client despite duplicate request");
+        if (i == 0) firstResponse = response;
+        Check(decoded[i].pickupCounts[0][1] == 1 && decoded[i].map.board[6][5].item == 0 &&
+              decoded[i].bombs.bombs.size() == 1 && decoded[i].map.board[6][5].obstacle == 9,
+              "recovered map, pickup count and Bomb agree");
+        Check(IsNewFullState(decoded[i], 0, 0, 0) &&
+              !IsNewFullState(decoded[i], decoded[i].sequence, 0, 0) &&
+              !IsNewFullState(decoded[i], 0, decoded[i].players.tick + 1, 0) &&
+              !IsNewFullState(decoded[i], 0, 0, decoded[i].bombs.sequence + 1),
+              "duplicate and stale recovery frames ignored");
+    }
+    int playerId = 1;
+    bool rejected = false;
+    MapItemState clientMap;
+    Match clientMatch;
+    clientMatch.id = room.matchId;
+    clientMatch.started = true;
+    Check(Handle(firstResponse, playerId, rejected, clientMap, clientMatch) &&
+          clientMatch.bombs.bombs.size() == 1 && clientMap.board[6][5].obstacle == 9,
+          "production console receiver restores Bomb and board");
+    Check(Handle(firstResponse, playerId, rejected, clientMap, clientMatch) &&
+          clientMatch.bombs.bombs.size() == 1, "duplicate full state does not duplicate Bomb");
+    auto malformed = EncodeFullState(decoded[0]);
+    malformed.pop_back();
+    FullState untouched;
+    Check(!ReadFullState(malformed, untouched) && untouched.sequence == 0, "truncated recovery rejected atomically");
+    CancelPlantedBombs(room.bombs, room.mapItems.board);
+    room.bombs.clear();
+    room.mapItems.board[6][5].item = 0;
+    room.slots[0]->nextResync = Clock::time_point{};
+    room.Handle(*room.slots[0], request);
+    Check(room.slots[0]->Flush(), "flush empty recovery");
+    auto& wire = wireBySocket[room.slots[0]->socket];
+    ReceiveBuffer buffer;
+    Check(buffer.Append(wire.data(), wire.size()), "buffer empty recovery");
+    wire.clear();
+    Packet response;
+    FullState empty;
+    Check(buffer.TryExtract(response) == ExtractResult::PacketReady && ReadFullState(response.payload, empty) &&
+          empty.bombs.bombs.empty() && empty.map.board[6][5].obstacle == 0 && empty.map.board[6][5].item == 0,
+          "replacement removes absent Bomb and item");
+    Check(Handle(response, playerId, rejected, clientMap, clientMatch) &&
+          clientMatch.bombs.bombs.empty() && clientMap.board[6][5].obstacle == 0 &&
+          clientMap.board[6][5].item == 0, "production receiver removes absent objects");
+    request.header.matchId = room.matchId - 1;
+    // An older nonzero match is ignored rather than changing the current state.
+    room.matchId = 3;
+    request.header.matchId = 2;
+    room.Handle(*room.slots[0], request);
+    Check(!room.slots[0]->WantsWrite() && !room.slots[0]->closing, "old match request ignored");
+    clientMatch.id = 3;
+    clientMatch.previous = 1;
+    Check(Handle(firstResponse, playerId, rejected, clientMap, clientMatch) &&
+          clientMatch.bombs.bombs.empty() && clientMap.board[6][5].item == 0,
+          "production receiver ignores prior match recovery");
+    request.header.matchId = room.matchId + 1;
+    room.Handle(*room.slots[0], request);
+    Check(room.slots[0]->closing, "future match request rejected");
+    for (int stage = 2; stage <= 3; ++stage) {
+        FullState themed;
+        themed.sequence = 1;
+        themed.map.stage = stage;
+        if (stage == 2) init_board_City(themed.map.board);
+        else init_board_Ice(themed.map.board);
+        themed.players = decoded[0].players;
+        themed.bombs.tick = themed.players.tick;
+        themed.bombs.sequence = 1;
+        const auto bytes = EncodeFullState(themed);
+        FullState read;
+        Check(!bytes.empty() && ReadFullState(bytes, read) && read.map.stage == stage,
+              "City and Ice recovery codec");
+    }
+    std::puts("PASS: full recovery, duplicate/throttled requests, stale frames and object removal");
+}
 }
 
 int main() {
@@ -488,6 +602,7 @@ int main() {
     ContestAndPlacement();
     CatchUpAndAbilities();
     ForestCombatAndFinish();
+    FullRecovery();
     WSACleanup();
     std::puts("PASS: Forest pickups and combat; City hit events, time, blast and landing order");
 }

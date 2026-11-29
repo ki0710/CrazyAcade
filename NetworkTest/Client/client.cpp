@@ -4,6 +4,7 @@
 #include "../Common/MapItemSync.h"
 #include "../Common/PlayerMovement.h"
 #include "../Common/BombSync.h"
+#include "../Common/FullState.h"
 #include <ws2tcpip.h>
 #include <chrono>
 #include <cstdio>
@@ -30,14 +31,18 @@ struct Match {
     bool started = false;
     PlayerFrame players;
     BombFrame bombs;
+    std::uint32_t fullSequence = 0;
 };
 bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& mapItems, Match& match) {
     const auto type = packet.header.packetType;
     const bool gamePacket = type == PacketType::SC_SNAPSHOT || type == PacketType::SC_MATCH_START ||
         type == PacketType::SC_MATCH_CANCEL || type == PacketType::SC_STATE ||
         type == PacketType::SC_MATCH_END || type == PacketType::SC_EVENT ||
-        type == PacketType::SC_PLAYER_STATE || type == PacketType::SC_BOMB_STATE;
+        type == PacketType::SC_PLAYER_STATE || type == PacketType::SC_BOMB_STATE ||
+        type == PacketType::SC_FULL_STATE;
     if (gamePacket ? packet.header.matchId == 0 : packet.header.matchId != 0) return false;
+    if (gamePacket && (packet.header.matchId <= match.previous ||
+        (match.id && packet.header.matchId < match.id))) return true;
     const auto& payload = packet.payload;
     switch (packet.header.packetType) {
     case PacketType::SC_WELCOME:
@@ -63,6 +68,7 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
         match.started = false;
         match.players = PlayerFrame{};
         match.bombs = BombFrame{};
+        match.fullSequence = 0;
         std::printf("SC_SNAPSHOT: stage=%d map=%dx%d match=%u\n", mapItems.stage, MAP_TILES, MAP_TILES,
             unsigned(match.id));
         if (mapItems.stage == 1)
@@ -98,6 +104,19 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
             ApplyBombOccupancy(mapItems.board, frame);
             match.bombs = std::move(frame);
         }
+        return true;
+    }
+    case PacketType::SC_FULL_STATE: {
+        FullState state;
+        if (!match.id || match.id != packet.header.matchId || !ReadFullState(payload, state)) return false;
+        if (!IsNewFullState(state, match.fullSequence, match.players.tick, match.bombs.sequence)) return true;
+        match.fullSequence = state.sequence;
+        match.players = state.players;
+        match.bombs = std::move(state.bombs);
+        mapItems = state.map;
+        match.started = !state.finished;
+        std::printf("SC_FULL_STATE: match=%u sequence=%u tick=%u bombs=%zu\n",
+            unsigned(match.id), unsigned(match.fullSequence), unsigned(match.players.tick), match.bombs.bombs.size());
         return true;
     }
     case PacketType::SC_STATE:
@@ -163,6 +182,7 @@ int main(int argc, char* argv[]) {
     std::printf("Connected to %s:9000. Enter or Ctrl+C to exit.\n", serverIp);
     std::printf("After SC_WELCOME: W/A/S/D direction, X NONE; R ready, C cancel; L loaded after snapshot (no Enter).\n");
     std::printf("Select: 1/2/3 maps Forest/City/Ice (host only); Z/V/B/N/M/J/K colors 0..6 (self).\n");
+    std::printf("Q requests a full state during a match.\n");
     int exitCode = 0;
     {
         Session session(socket);
@@ -177,6 +197,10 @@ int main(int argc, char* argv[]) {
             std::vector<int> keys;
             if (StopRequested(&keys)) break;
             for (int key : keys) {
+                if (playerId && match.id && (key == 'q' || key == 'Q')) {
+                    if (!session.Queue(PacketType::CS_RESYNC, {}, match.id)) { exitCode = 1; running = false; break; }
+                    continue;
+                }
                 std::uint8_t selectKind = 0, selectValue = 0;
                 if (key >= '1' && key <= '3') {
                     selectKind = static_cast<std::uint8_t>(SelectKind::Map);

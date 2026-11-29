@@ -3,7 +3,8 @@
 
 namespace network {
 constexpr std::uint16_t kGameVersion = 1;
-constexpr std::uint16_t kProtocolVersion = 17;
+// 17 is already used by origin/main's City hit events.
+constexpr std::uint16_t kProtocolVersion = 18;
 constexpr int kLoadingTimeoutSeconds = 10;
 enum class CancelReason : std::uint8_t { PeerLeft = 1, Timeout = 2, Unready = 3 };
 enum class ErrorCode : std::uint16_t { RoomFull = 1, BadRequest = 2, VersionMismatch = 3, Timeout = 4,

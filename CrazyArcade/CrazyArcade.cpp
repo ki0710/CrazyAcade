@@ -8,6 +8,7 @@
 #include "../NetworkTest/Common/MapItemSync.h"
 #include "../NetworkTest/Common/PlayerMovement.h"
 #include "../NetworkTest/Common/BombSync.h"
+#include "../NetworkTest/Common/FullState.h"
 #include <memory>
 #include <sstream>
 #include <mmsystem.h>
@@ -239,6 +240,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static bool peerLeftNotice = false;
     static network::MapItemState onlineMap;
     static network::BombFrame onlineBombFrame;
+    static std::uint32_t fullStateSequence = 0;
+    static ULONGLONG nextResync = 0;
     static std::uint32_t lastCityHit = 0;
     static ULONGLONG cityHitUntil[2]{}, cityHitSoundUntil = 0;
 
@@ -307,6 +310,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             return 0;
         case WM_KEYDOWN:
         case WM_KEYUP:
+            if (msg == WM_KEYDOWN && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
+                send(PacketType::CS_RESYNC, onlineMatchId, {});
+                return 0;
+            }
             if (onlinePlaying) {
                 if (IsWasdKey(wParam)) {
                     keyStates[wParam] = msg == WM_KEYDOWN;
@@ -337,10 +344,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             break;
         case WM_TIMER: {
             if (wParam != kOnlineTimer) return 0;
+            const auto now = GetTickCount64();
+            if (onlineMatchId && (onlinePlaying || game_end) && now >= nextResync) {
+                send(PacketType::CS_RESYNC, onlineMatchId, {});
+                nextResync = now + 3000;
+            }
             bool redraw = false, invalid = false;
             for (const auto& packet : onlineConnection->TakeReceived()) {
                 const auto id = packet.header.matchId;
                 const auto& payload = packet.payload;
+                if (id && (id <= previousMatchId || (onlineMatchId && id < onlineMatchId))) continue;
                 switch (packet.header.packetType) {
                 case PacketType::SC_WELCOME:
                     invalid = id || onlinePlayerId || payload.size() != 1 || payload[0] < 1 || payload[0] > 2;
@@ -370,6 +383,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     onlineMatchId = id;
                     requestedColor = -1;
                     playerTick = inputSequence = 0;
+                    fullStateSequence = 0;
+                    nextResync = 0;
                     sentDirection = kInputNone;
                     for (bool& key : keyStates) key = false;
                     for (int y = 0; y < MAP_TILES; ++y)
@@ -446,6 +461,51 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Bubble.wav"), nullptr, SND_FILENAME | SND_ASYNC);
                     else if (placed)
                         PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Ballon.wav"), nullptr, SND_FILENAME | SND_ASYNC);
+                    redraw = true;
+                    break;
+                }
+                case PacketType::SC_FULL_STATE: {
+                    FullState state;
+                    invalid = !onlineMatchId || id != onlineMatchId || !ReadFullState(payload, state);
+                    if (invalid) break;
+                    if (!IsNewFullState(state, fullStateSequence, playerTick, onlineBombFrame.sequence)) break;
+                    fullStateSequence = state.sequence;
+                    onlineMap = state.map;
+                    playerTick = state.players.tick;
+                    ApplyOnlinePosition(p1, state.players.players[0]);
+                    ApplyOnlinePosition(p2, state.players.players[1]);
+                    ApplyOnlineAbilities(p1, onlineMap.abilities[0]);
+                    ApplyOnlineAbilities(p2, onlineMap.abilities[1]);
+                    for (int i = 0; i < 3; ++i) {
+                        p1_current_item[i] = state.pickupCounts[0][i];
+                        p2_current_item[i] = state.pickupCounts[1][i];
+                    }
+                    for (int y = 0; y < MAP_TILES; ++y)
+                        for (int x = 0; x < MAP_TILES; ++x) board[y][x] = onlineMap.board[y][x];
+                    p1bombs.clear();
+                    p2bombs.clear();
+                    for (const auto& view : state.bombs.bombs) {
+                        Bomb display;
+                        display.ApplyOnlineState(view.col, view.row, view.state, view.time,
+                                                 view.left, view.right, view.up, view.down);
+                        (view.owner == 1 ? p1bombs : p2bombs).push_back(display);
+                    }
+                    onlineBombFrame = std::move(state.bombs);
+                    ice = onlineMap.ice;
+                    p1.SetCurrentApple(onlineMap.forest.carried[0]);
+                    p2.SetCurrentApple(onlineMap.forest.carried[1]);
+                    p1Applebox = onlineMap.forest.deposited[0];
+                    p2Applebox = onlineMap.forest.deposited[1];
+                    if (onlineMap.stage == 2) {
+                        p1currentTime = onlineMap.city.remaining[0];
+                        p2currentTime = onlineMap.city.remaining[1];
+                        ApplyOnlineTrain(train, onlineMap.city);
+                    }
+                    onlinePlaying = !state.finished;
+                    game_end = state.finished;
+                    game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
+                        onlineMap.stage == 2 ? static_cast<int>(onlineMap.city.result) : static_cast<int>(ice.result);
+                    if (!selected_stage) selected_stage = onlineMap.stage;
                     redraw = true;
                     break;
                 }
@@ -564,7 +624,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 else SetWindowText(hWnd, L"CrazyArcade Online | Disconnected");
                 redraw = true;
             }
-            const auto now = GetTickCount64();
             for (int i = 0; i < 2; ++i) {
                 if (!cityHitUntil[i]) continue;
                 if (now >= cityHitUntil[i]) {
