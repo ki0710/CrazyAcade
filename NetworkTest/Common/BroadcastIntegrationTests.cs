@@ -47,8 +47,35 @@ public static partial class NetworkIntegrationTests
                 }
                 Check(Convert.ToBase64String(firstState.Payload, 5, 24) ==
                       Convert.ToBase64String(delayedState.Payload, 5, 24), "both pickup counts agree");
+                // A real City Bomb hit must survive a full-state replacement.
+                Send(a, 8, 1, Input(0, 1, true));
+                Stopwatch hitDeadline = Stopwatch.StartNew();
+                byte[] lastCity = null;
+                bool bombHit = false;
+                while (!bombHit) {
+                    BroadcastFrame frame = BroadcastRead(a, hitDeadline);
+                    if (frame.Type == 9) lastCity = frame.Payload;
+                    if (frame.Type == 7 && frame.Payload.Length == 7 && frame.Payload[0] == 7 &&
+                        frame.Payload[1] == 1 && frame.Payload[2] == 2) bombHit = true;
+                }
+                Check(lastCity != null, "City time update precedes hit event");
+                Send(a, 18, 1);
+                Stopwatch recoveryDeadline = Stopwatch.StartNew();
+                BroadcastFrame afterHit;
+                for (;;) {
+                    afterHit = BroadcastRead(a, recoveryDeadline);
+                    if (afterHit.Type == 9) lastCity = afterHit.Payload;
+                    if (afterHit.Type == 19) break;
+                }
+                int cityMapLength = (afterHit.Payload[29] << 8) | afterHit.Payload[30];
+                int cityOffset = 31 + cityMapLength - CityStatePacketSize;
+                Check(lastCity.Length == CityStatePacketSize && cityOffset >= 31 &&
+                      cityOffset + CityStatePacketSize <= afterHit.Payload.Length &&
+                      Convert.ToBase64String(lastCity) ==
+                      Convert.ToBase64String(afterHit.Payload, cityOffset, CityStatePacketSize),
+                      "City time, train and falling items agree after hit and recovery");
                 // A movement broadcast still arrives after the recovery responses.
-                Send(a, 8, 1, Input(8, 1));
+                Send(a, 8, 1, Input(8, 2));
                 Stopwatch timer = Stopwatch.StartNew();
                 bool moved = false;
                 while (!moved) {
@@ -59,7 +86,7 @@ public static partial class NetworkIntegrationTests
             }
             server.Stop();
         }
-        Console.WriteLine("PASS: two live TCP clients, concurrent full-state requests, delayed read and subsequent Broadcast");
+        Console.WriteLine("PASS: two live TCP clients, concurrent recovery, delayed read, City Bomb hit and subsequent Broadcast");
     }
     sealed class BroadcastFrame {
         public int Type;

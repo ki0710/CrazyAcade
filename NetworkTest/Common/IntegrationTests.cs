@@ -285,7 +285,7 @@ public static partial class NetworkIntegrationTests
             RequestErrorCase(server, new byte[] {2, 255}, 0, true, 15);
             RequestErrorCase(server, new byte[] {1, 1}, 1, true, 15);
             RequestErrorCase(server, new byte[] {2, 0}, 0, false, 15);
-            Console.WriteLine("PASS: CS_SELECT malformed lengths/kinds/maps/colors/matchId/unapproved requests rejected; protocol 7/8/9/10/11/12/13/14/15 rejected");
+            Console.WriteLine("PASS: CS_SELECT malformed lengths/kinds/maps/colors/matchId/unapproved requests rejected; protocol 7/8/9/10/11/12/13/14/15/16 rejected");
             RequestErrorCase(server, new byte[0], 0, true, 12);
             RequestErrorCase(server, new byte[] {1}, 1, true, 12);
             RequestErrorCase(server, new byte[0], uint.MaxValue, true, 12);

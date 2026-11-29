@@ -3,10 +3,10 @@
 ## Full-state recovery (November 29, protocol 18)
 
 Build the server, console client and game from this same revision. Protocol 18
-is intentionally distinct from both this branch's earlier protocol 16 and
-origin/main's protocol 17. Merge the City hit-event work from main before
-team integration and resolve the protocol version together; these builds are
-not wire compatible. Existing packet numbers and their payloads are unchanged.
+includes the City hit event introduced in protocol 17 and the recovery packets.
+It is not wire compatible with protocol 16 or 17. Existing packet numbers and
+their payloads are unchanged; City hit kind 7 is inside SC_EVENT, whereas
+CS_RESYNC and SC_FULL_STATE are packet types 18 and 19.
 
 The GUI requests CS_RESYNC (18, empty payload, current matchId) every three
 seconds during or after a match; F5 requests it immediately. The console client
@@ -32,7 +32,8 @@ orders snapshots with incremental events; no cross-connection packet reordering
 is assumed. The receive threads continue to enqueue packets, while only the
 server loop reads and changes game state. Full recovery is not an online rematch.
 
-After build.cmd, run the additional live loopback test in PowerShell:
+After build.cmd, run the additional live loopback test in PowerShell. It checks
+concurrent recovery, delayed reads, a City Bomb hit and the recovered City state:
 
 ```powershell
 Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs
@@ -48,11 +49,12 @@ $gui = Join-Path (Get-Location) 'Output\bin_debug'
 1..2 | ForEach-Object { Start-Process (Join-Path $gui 'CrazyArcade.exe') -WorkingDirectory $gui -ArgumentList '--online','127.0.0.1' }
 ```
 
-Choose a stage with 1/2/3 in the host window, use Left/Right for color, and
+Choose a stage with 1/2/3 in the host window, use A/D for color, and
 press R in both windows. Move with WASD and place Bombs with Space. Compare
 positions, obstacles, exposed/collected items, Bombs and theme state on both
 screens before and after pressing F5 on each window; repeat after waiting for
-automatic recovery. Close one window during play and check that the survivor
+automatic recovery. In City, check that a train or Bomb hit still blinks the
+victim and updates the displayed time across a recovery. Close one window during play and check that the survivor
 returns to the lobby. Relaunch the closed window, ready both and confirm a new
 match starts; this tests lobby reconnection, not mid-match rejoining. Stop the
 server with Enter. Visual behavior and two-PC latency require human observation.
@@ -192,7 +194,7 @@ $guiDirectory = Join-Path (Get-Location) 'Output\bin_debug'
 
 The working directory preserves the game's relative sound paths. Window titles
 identify P1/P2. The host selects 3 for Ice (recommended for damage/results),
-1 for Forest or 2 for City. Left/Right selects each player's color; R readies
+1 for Forest or 2 for City. A/D selects each player's color; R readies
 each window, C cancels before start. GUI snapshot loading sends CS_LOADED
 automatically. Both online players use WASD and Space in their focused window;
 key release or focus loss sends NONE. With one keyboard, switch focus between
@@ -273,9 +275,11 @@ Build Server.exe, Client.exe and CrazyArcade.exe from the same revision
 127.0.0.1:9000; launching without arguments keeps the local game.
 
 The window title shows the assigned slot and readiness. The host selects
-1/2/3 (Forest/City/Ice). Left and Right cycle each player's own seven colors;
+1/2/3 (Forest/City/Ice). A and D cycle each player's own seven colors;
 the check mark follows the color confirmed by the server. R readies the local
 player, and C cancels their readiness before the match starts.
+When the server reports that the other player left, the lobby title keeps
+the departure notice until a replacement joins or a new match loads.
 The game applies the shared map snapshot before automatically sending
 CS_LOADED. After both load, both players use WASD to move and Space to place a Bomb.
 Releasing movement keys or losing focus sends NONE; an active tile step is
@@ -289,7 +293,7 @@ Online basic-item pickup is available in Forest and City. Online rematches are n
 ## Console movement diagnostic
 
 Old binaries are rejected by the HELLO version check. Existing packet
-numbers 1 through 16 are unchanged. The default server address is
+IDs are unchanged. The default server address is
 127.0.0.1:9000; Client.exe also accepts a server IPv4 argument.
 
 1. Start Server.exe, then Client.exe in two separate console windows.
@@ -373,7 +377,7 @@ state, payload length, IDs, error codes, and matchId before printing.
 
 ## Map and basic item state
 
-Build the server and both clients together for protocol version 16. Once both
+Build the server and both clients together for protocol version 17. Once both
 players are ready, the server queues the same initial snapshot for both.
 The snapshot contains the stage byte, 400 row-major cells, and the two
 players' abilities in player-ID order. Each cell contains four bytes:
@@ -459,8 +463,8 @@ the integration harness does not claim to force those conditions on TCP.
 
 ## Lobby ready/cancel test
 
-Build both applications together for protocol version 16. Versions 1 through 15
-are rejected at HELLO because the ROOM_STATE/selection contract changed. Existing packet
+Build both applications together for protocol version 17. Versions 1 through 16
+are rejected at HELLO. Existing packet
 numbers 1 through 10 are unchanged; CS_READY is 11.
 
 After WELCOME, press R/r to ready and C/c to cancel, without Enter. W/A/S/D,
@@ -845,3 +849,45 @@ the landing tile. Kind 2 also carries City clock pickups (item kind 4);
 these add five seconds to the collector and do not change basic abilities.
 The server resolves all bonuses, elapsed time and damage before deciding
 the outcome of that tick.
+
+## City hit effects (protocol 17)
+
+SC_EVENT kind 7 has seven payload bytes. In order, they carry the kind (7),
+victim Player ID (1 or 2), cause (1 train or 2 Bomb), and a nonzero big-endian
+uint32 sequence. The packet header carries the match ID. The server assigns
+sequences starting at 1 for each match after confirming damage in the existing
+City tick. It omits the effects for a tick that ends the match. Natural time
+decay and the clock bonus still use the normal City state and item updates.
+The other wire layouts stay the same.
+
+Both game windows blink only the victim for about 500 ms and use the existing
+Die.wav. Victims in the same receive batch can share one sound on the existing
+PlaySound channel. A pending hit sound gives priority to Bomb placement and
+explosion audio and expires within one second. The client accepts increasing
+hit sequences for the active City match and clears transient effects during
+match transitions. The Console Client validates the event as a transient update.
+
+### November 28 plan and implementation
+
+- **Related plan sections.** 3-5 action flows, 5-5 server tick and theme rules,
+  5-6 state synchronization, 6 protocol and 8-2 schedule.
+- **Original plan.** Integrate City time, train hit indications and combat.
+- **Implementation.** Reused the team's server logic for City time, train and
+  Bomb damage, drops, clocks and results. Added the server-confirmed hit event
+  and linked it to both clients' rendering and sound. The integration test
+  follow-up also changes online lobby color keys to A/D and displays the
+  existing peer-left message in the title.
+- **Reason.** Time decay, clock pickups and damage can happen in the same
+  update. The explicit cause and victim let the clients show the confirmed
+  hit without guessing from the time total.
+- **Benefit.** Each client uses the same victim and match sequence. The
+  existing snapshot and City state layouts are preserved.
+- **Caution.** Update all three executables together. One City client exited
+  unexpectedly in the November 27 two-PC test. This change fixes a separate
+  GDI defect where WM_PAINT deleted the shared player mask. The previous
+  exit still has no identified cause. Keep the matching executable and PDB
+  if it happens again.
+- **Follow-up.** The November 29 full-state recovery can restore persistent
+  City state without replaying transient hit effects. R rematch consent and
+  Player/Bomb reset are scheduled for November 30. Latency optimization stays
+  in its own task.
