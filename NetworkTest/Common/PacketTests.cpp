@@ -104,16 +104,18 @@ static void TestPlayerMovement() {
     PacketHeader header;
     assert(DecodeHeader(wire.data(), wire.size(), header) &&
            header.matchId == 3 && header.packetType == PacketType::SC_PLAYER_STATE);
-    assert(HelloPayload() == (std::vector<std::uint8_t>{0, 1, 0, 18}));
+    assert(HelloPayload() == (std::vector<std::uint8_t>{0, 1, 0, 19}));
     std::cout << "Server movement rules and SC_PLAYER_STATE wire tests passed.\n";
 }
 
 int main() {
     using namespace network;
     TestPlayerMovement();
-    for (PacketType type : {PacketType::CS_LOADED, PacketType::SC_MATCH_START, PacketType::SC_MATCH_CANCEL}) {
-        const std::vector<std::uint8_t> payload = type == PacketType::SC_MATCH_CANCEL
-            ? std::vector<std::uint8_t>{2} : std::vector<std::uint8_t>{};
+    for (PacketType type : {PacketType::CS_LOADED, PacketType::SC_MATCH_START, PacketType::SC_MATCH_CANCEL,
+                            PacketType::CS_REMATCH, PacketType::SC_REMATCH_STATE}) {
+        std::vector<std::uint8_t> payload;
+        if (type == PacketType::SC_MATCH_CANCEL) payload = {static_cast<std::uint8_t>(CancelReason::Rematch)};
+        if (type == PacketType::SC_REMATCH_STATE) payload = {1, 0};
         std::vector<std::uint8_t> frame;
         assert(EncodePacket(type, 0x12345678, payload, frame));
         assert(frame.size() == kHeaderSize + payload.size());
@@ -132,7 +134,13 @@ int main() {
             assert(packet.payload == payload);
         }
     }
-    std::cout << "Loading/start/cancel framing and match ID tests passed.\n";
+    assert(ValidCancelPayload({4}));
+    assert(!ValidCancelPayload({0}) && !ValidCancelPayload({5}) && !ValidCancelPayload({4, 0}));
+    for (std::uint8_t p1 : {0, 1, 2})
+        for (std::uint8_t p2 : {0, 1, 2})
+            assert(ValidRematchStatePayload({p1, p2}) == (p1 <= 1 && p2 <= 1));
+    assert(!ValidRematchStatePayload({1}) && !ValidRematchStatePayload({1, 1, 0}));
+    std::cout << "Loading/start/cancel/rematch framing and match ID tests passed.\n";
     for (int value = 0; value <= 255; ++value) {
         bool ready = true;
         assert(ReadReadyPayload({static_cast<std::uint8_t>(value)}, ready) == (value <= 1));

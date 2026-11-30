@@ -234,6 +234,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static std::uint8_t onlinePlayerId = 0;
     static std::uint32_t onlineMatchId = 0, previousMatchId = 0, inputSequence = 0, playerTick = 0;
     static bool onlinePlaying = false;
+    static bool rematchReady[2]{}, rematchRequested = false;
     static std::uint8_t sentDirection = network::kInputNone;
     static std::vector<std::uint8_t> roomState;
     static int requestedColor = -1; // Input cursor for presses before the server responds.
@@ -268,11 +269,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ice = {};
             game_end = false;
             game_winner = 0;
+            rematchReady[0] = rematchReady[1] = rematchRequested = false;
+            inputSequence = playerTick = fullStateSequence = 0;
+            nextResync = 0;
             sentDirection = kInputNone;
             for (bool& key : keyStates) key = false;
             for (int& count : p1_current_item) count = 0;
             for (int& count : p2_current_item) count = 0;
             clearCityHits();
+            PlaySound(nullptr, nullptr, 0);
         };
         const auto sendDirection = [&](bool placeBomb = false) {
             if (!onlinePlaying) return;
@@ -299,6 +304,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 L"A/D color, R ready, C cancel";
             SetWindowText(hWnd, title.c_str());
         };
+        const auto showOnlineResult = [&] {
+            clearCityHits();
+            onlinePlaying = false;
+            game_end = true;
+            game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
+                onlineMap.stage == 2 ? static_cast<int>(onlineMap.city.result) : static_cast<int>(ice.result);
+            SetWindowText(hWnd, game_winner == 3 ? L"CrazyArcade Online | Draw" :
+                game_winner == 1 ? L"CrazyArcade Online | P1 wins" : L"CrazyArcade Online | P2 wins");
+        };
 
         switch (msg) {
         case WM_CREATE:
@@ -309,21 +323,27 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONDOWN:
             return 0;
         case WM_KEYDOWN:
-        case WM_KEYUP:
+        case WM_KEYUP: {
+            const bool firstKeyDown = msg == WM_KEYDOWN && !(lParam & (1L << 30));
             if (msg == WM_KEYDOWN && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
                 send(PacketType::CS_RESYNC, onlineMatchId, {});
                 return 0;
             }
             if (onlinePlaying) {
-                if (IsWasdKey(wParam)) {
-                    keyStates[wParam] = msg == WM_KEYDOWN;
+                if (IsWasdKey(wParam) && (firstKeyDown || msg == WM_KEYUP)) {
+                    keyStates[wParam] = firstKeyDown;
                     sendDirection();
-                } else if (wParam == VK_SPACE && msg == WM_KEYDOWN && !(lParam & (1L << 30))) {
+                } else if (wParam == VK_SPACE && firstKeyDown) {
                     sendDirection(true);
                 }
                 return 0;
             }
-            if (msg != WM_KEYDOWN || roomState.empty() || game_end || (lParam & (1L << 30))) return 0;
+            if (!firstKeyDown || roomState.empty()) return 0;
+            if (game_end) {
+                if (wParam == 'R' && onlineMatchId && !rematchRequested && !rematchReady[onlinePlayerId - 1])
+                    rematchRequested = send(PacketType::CS_REMATCH, onlineMatchId, {});
+                return 0;
+            }
             if (wParam == 'C' || (!onlineMatchId && wParam == 'R')) {
                 send(PacketType::CS_READY, 0, {static_cast<std::uint8_t>(wParam == 'R')});
             } else if (!onlineMatchId) {
@@ -338,6 +358,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
             return 0;
+        }
         case WM_KILLFOCUS:
             for (bool& key : keyStates) key = false;
             sendDirection();
@@ -382,11 +403,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     peerLeftNotice = false;
                     onlineMatchId = id;
                     requestedColor = -1;
-                    playerTick = inputSequence = 0;
-                    fullStateSequence = 0;
-                    nextResync = 0;
-                    sentDirection = kInputNone;
-                    for (bool& key : keyStates) key = false;
                     for (int y = 0; y < MAP_TILES; ++y)
                         for (int x = 0; x < MAP_TILES; ++x)
                             board[y][x] = onlineMap.board[y][x];
@@ -468,7 +484,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     FullState state;
                     invalid = !onlineMatchId || id != onlineMatchId || !ReadFullState(payload, state);
                     if (invalid) break;
-                    if (!IsNewFullState(state, fullStateSequence, playerTick, onlineBombFrame.sequence)) break;
+                    if ((game_end && !state.finished) ||
+                        !IsNewFullState(state, fullStateSequence, playerTick, onlineBombFrame.sequence)) break;
                     fullStateSequence = state.sequence;
                     onlineMap = state.map;
                     playerTick = state.players.tick;
@@ -501,17 +518,25 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         p2currentTime = onlineMap.city.remaining[1];
                         ApplyOnlineTrain(train, onlineMap.city);
                     }
-                    onlinePlaying = !state.finished;
-                    game_end = state.finished;
-                    game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
-                        onlineMap.stage == 2 ? static_cast<int>(onlineMap.city.result) : static_cast<int>(ice.result);
+                    if (state.finished) {
+                        if (!game_end) showOnlineResult();
+                    } else {
+                        onlinePlaying = true;
+                    }
                     if (!selected_stage) selected_stage = onlineMap.stage;
                     redraw = true;
                     break;
                 }
+                case PacketType::SC_REMATCH_STATE:
+                    invalid = !onlineMatchId || id != onlineMatchId || !ValidRematchStatePayload(payload);
+                    if (!invalid) {
+                        rematchReady[0] = payload[0] != 0;
+                        rematchReady[1] = payload[1] != 0;
+                        redraw = true;
+                    }
+                    break;
                 case PacketType::SC_MATCH_CANCEL:
-                    invalid = !onlineMatchId || id != onlineMatchId || payload.size() != 1 ||
-                        payload[0] < 1 || payload[0] > 3;
+                    invalid = !onlineMatchId || id != onlineMatchId || !ValidCancelPayload(payload);
                     if (!invalid) {
                         clearOnlineDisplay();
                         onlineMap = MapItemState{};
@@ -575,15 +600,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                             ApplyOnlineAbilities(player, onlineMap.abilities[pickup.playerId - 1]);
                             ++itemCounts[pickup.item - 1];
                         }
-                        if (packet.header.packetType == PacketType::SC_MATCH_END) {
-                            clearCityHits();
-                            onlinePlaying = false;
-                            game_end = true;
-                            game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
-                                onlineMap.stage == 2 ? static_cast<int>(onlineMap.city.result) : static_cast<int>(ice.result);
-                            SetWindowText(hWnd, game_winner == 3 ? L"CrazyArcade Online | Draw" :
-                                game_winner == 1 ? L"CrazyArcade Online | P1 wins" : L"CrazyArcade Online | P2 wins");
-                        }
+                        if (packet.header.packetType == PacketType::SC_MATCH_END && !game_end) showOnlineResult();
                         redraw = true;
                     }
                     break;
@@ -1397,9 +1414,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     TransparentBlt(mem, 1100, 400, 348, 65, gameEndDC, 0, 65, 348, 65, RGB(255, 0, 255));
                 }
               
-                if (onlineConnection)
-                    DrawOutlinedText(mem, 400, 600, L"온라인 재경기는 아직 지원하지 않습니다.");
-                else
+                if (onlineConnection) {
+                    DrawOutlinedText(mem, resultCenterX, 500, L"R : 재경기 동의", true);
+                    const auto votes = std::wstring(rematchReady[0] ? L"P1 : 동의" : L"P1 : 대기") +
+                        (rematchReady[1] ? L"    P2 : 동의" : L"    P2 : 대기");
+                    DrawOutlinedText(mem, resultCenterX, 555, votes.c_str(), true);
+                    if (rematchReady[onlinePlayerId - 1])
+                        DrawOutlinedText(mem, resultCenterX, 610, L"상대방의 동의를 기다리는 중", true);
+                } else
                     DrawOutlinedText(mem, 500, 600,L"다시 시작하려면 R을 누르시오 .");
                 SelectObject(gameEndDC, oldGameEndBitmap);
                 DeleteObject(gameEndBitmap);

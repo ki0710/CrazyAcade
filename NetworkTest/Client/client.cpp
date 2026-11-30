@@ -29,6 +29,8 @@ struct Match {
     std::uint32_t id = 0;
     std::uint32_t previous = 0;
     bool started = false;
+    bool finished = false;
+    bool rematchRequested = false;
     PlayerFrame players;
     BombFrame bombs;
     std::uint32_t fullSequence = 0;
@@ -39,7 +41,7 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
         type == PacketType::SC_MATCH_CANCEL || type == PacketType::SC_STATE ||
         type == PacketType::SC_MATCH_END || type == PacketType::SC_EVENT ||
         type == PacketType::SC_PLAYER_STATE || type == PacketType::SC_BOMB_STATE ||
-        type == PacketType::SC_FULL_STATE;
+        type == PacketType::SC_FULL_STATE || type == PacketType::SC_REMATCH_STATE;
     if (gamePacket ? packet.header.matchId == 0 : packet.header.matchId != 0) return false;
     if (gamePacket && (packet.header.matchId <= match.previous ||
         (match.id && packet.header.matchId < match.id))) return true;
@@ -80,14 +82,19 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
         std::printf("SC_MATCH_START: match=%u\n", unsigned(match.id));
         return true;
     case PacketType::SC_MATCH_CANCEL:
-        if (!playerId || match.id != packet.header.matchId || payload.size() != 1 ||
-            payload[0] < 1 || payload[0] > 3) return false;
+        if (!playerId || match.id != packet.header.matchId || !ValidCancelPayload(payload)) return false;
         std::printf("SC_MATCH_CANCEL: match=%u reason=%u\n", unsigned(match.id), unsigned(payload[0]));
         match.previous = match.id;
         match.id = 0;
         match.started = false;
+        match.finished = match.rematchRequested = false;
         mapItems = MapItemState{};
         match.bombs = BombFrame{};
+        return true;
+    case PacketType::SC_REMATCH_STATE:
+        if (!playerId || match.id != packet.header.matchId || !ValidRematchStatePayload(payload)) return false;
+        std::printf("SC_REMATCH_STATE: match=%u votes=%u,%u\n",
+                    unsigned(match.id), unsigned(payload[0]), unsigned(payload[1]));
         return true;
     case PacketType::SC_EVENT:
         return playerId && match.id == packet.header.matchId && ApplyMapItemPacket(packet, mapItems);
@@ -109,12 +116,14 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
     case PacketType::SC_FULL_STATE: {
         FullState state;
         if (!match.id || match.id != packet.header.matchId || !ReadFullState(payload, state)) return false;
-        if (!IsNewFullState(state, match.fullSequence, match.players.tick, match.bombs.sequence)) return true;
+        if ((match.finished && !state.finished) ||
+            !IsNewFullState(state, match.fullSequence, match.players.tick, match.bombs.sequence)) return true;
         match.fullSequence = state.sequence;
         match.players = state.players;
         match.bombs = std::move(state.bombs);
         mapItems = state.map;
         match.started = !state.finished;
+        match.finished = state.finished;
         std::printf("SC_FULL_STATE: match=%u sequence=%u tick=%u bombs=%zu\n",
             unsigned(match.id), unsigned(match.fullSequence), unsigned(match.players.tick), match.bombs.bombs.size());
         return true;
@@ -122,7 +131,10 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
     case PacketType::SC_STATE:
     case PacketType::SC_MATCH_END:
         if (!playerId || match.id != packet.header.matchId || !ApplyMapItemPacket(packet, mapItems)) return false;
-        if (packet.header.packetType == PacketType::SC_MATCH_END) match.started = false;
+        if (packet.header.packetType == PacketType::SC_MATCH_END) {
+            match.started = false;
+            match.finished = true;
+        }
         if (mapItems.stage == 1) {
             const auto& forest = mapItems.forest;
             std::printf("%s: apples=%d,%d baskets=%d,%d winner=%d\n",
@@ -183,6 +195,7 @@ int main(int argc, char* argv[]) {
     std::printf("After SC_WELCOME: W/A/S/D direction, X NONE; R ready, C cancel; L loaded after snapshot (no Enter).\n");
     std::printf("Select: 1/2/3 maps Forest/City/Ice (host only); Z/V/B/N/M/J/K colors 0..6 (self).\n");
     std::printf("Q requests a full state during a match.\n");
+    std::printf("After the result, R votes for a rematch.\n");
     int exitCode = 0;
     {
         Session session(socket);
@@ -230,6 +243,15 @@ int main(int argc, char* argv[]) {
                 }
                 if (playerId && (key == 'r' || key == 'R' || key == 'c' || key == 'C')) {
                     const std::uint8_t ready = (key == 'r' || key == 'R') ? 1 : 0;
+                    if (match.finished) {
+                        if (ready && !match.rematchRequested) {
+                            if (!session.Queue(PacketType::CS_REMATCH, {}, match.id)) {
+                                exitCode = 1; running = false; break;
+                            }
+                            match.rematchRequested = true;
+                        }
+                        continue;
+                    }
                     if (!session.Queue(PacketType::CS_READY, {ready})) {
                         std::printf("Ready queue failed.\n");
                         exitCode = 1; running = false; break;
