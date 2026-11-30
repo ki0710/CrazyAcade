@@ -268,11 +268,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ice = {};
             game_end = false;
             game_winner = 0;
+            inputSequence = playerTick = fullStateSequence = 0;
+            nextResync = 0;
             sentDirection = kInputNone;
             for (bool& key : keyStates) key = false;
             for (int& count : p1_current_item) count = 0;
             for (int& count : p2_current_item) count = 0;
             clearCityHits();
+            PlaySound(nullptr, nullptr, 0);
         };
         const auto sendDirection = [&](bool placeBomb = false) {
             if (!onlinePlaying) return;
@@ -309,16 +312,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_LBUTTONDOWN:
             return 0;
         case WM_KEYDOWN:
-        case WM_KEYUP:
+        case WM_KEYUP: {
+            const bool firstKeyDown = msg == WM_KEYDOWN && !(lParam & (1L << 30));
             if (msg == WM_KEYDOWN && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
                 send(PacketType::CS_RESYNC, onlineMatchId, {});
                 return 0;
             }
             if (onlinePlaying) {
-                if (IsWasdKey(wParam)) {
-                    keyStates[wParam] = msg == WM_KEYDOWN;
+                if (IsWasdKey(wParam) && (firstKeyDown || msg == WM_KEYUP)) {
+                    keyStates[wParam] = firstKeyDown;
                     sendDirection();
-                } else if (wParam == VK_SPACE && msg == WM_KEYDOWN && !(lParam & (1L << 30))) {
+                } else if (wParam == VK_SPACE && firstKeyDown) {
                     sendDirection(true);
                 }
                 return 0;
@@ -338,6 +342,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
             }
             return 0;
+        }
         case WM_KILLFOCUS:
             for (bool& key : keyStates) key = false;
             sendDirection();
@@ -382,11 +387,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     peerLeftNotice = false;
                     onlineMatchId = id;
                     requestedColor = -1;
-                    playerTick = inputSequence = 0;
-                    fullStateSequence = 0;
-                    nextResync = 0;
-                    sentDirection = kInputNone;
-                    for (bool& key : keyStates) key = false;
                     for (int y = 0; y < MAP_TILES; ++y)
                         for (int x = 0; x < MAP_TILES; ++x)
                             board[y][x] = onlineMap.board[y][x];

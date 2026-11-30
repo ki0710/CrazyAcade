@@ -297,11 +297,19 @@ public:
     void Broadcast(PacketType type, const std::vector<std::uint8_t>& payload, std::uint32_t id = 0) {
         for (auto* slot : slots) if (slot) Queue(*slot, type, payload, id);
     }
+    void ResetCombat() {
+        for (auto& player : players) player = MovingPlayer{};
+        bombs.clear();
+        pendingBombs.clear();
+        nextBombId = 1;
+        bombSequence = fullStateSequence = cityHitSequence = 0;
+        for (auto& counts : pickupCounts) for (int& count : counts) count = 0;
+        lastBombBody.clear();
+    }
     void Cancel(CancelReason reason) {
         if (phase == Phase::Lobby) return;
         CancelPlantedBombs(bombs, mapItems.board);
-        bombs.clear();
-        pendingBombs.clear();
+        ResetCombat();
         phase = Phase::Lobby;
         for (auto* slot : slots) {
             if (!slot) continue;
@@ -469,6 +477,7 @@ public:
             if (stage == 3) init_board_Ice(mapItems.board);
             else if (stage == 2) init_board_City(mapItems.board);
             else init_board_Forest(mapItems.board);
+            ResetCombat();
             for (int i = 0; i < 2; ++i) {
                 const auto cell = PlayerStartCell(stage, i + 1);
                 if (!CanMoveTo(cell.x, cell.y, mapItems.board)) {
@@ -476,7 +485,6 @@ public:
                     BroadcastState();
                     return;
                 }
-                players[i] = MovingPlayer{};
                 players[i].position.cell = players[i].position.target = cell;
             }
             const auto snapshot = EncodeMapItemSnapshot(mapItems);
@@ -486,13 +494,6 @@ public:
                 return;
             }
             ++matchId;
-            bombs.clear();
-            pendingBombs.clear();
-            nextBombId = 1;
-            bombSequence = 0;
-            fullStateSequence = 0;
-            for (auto& counts : pickupCounts) for (int& count : counts) count = 0;
-            lastBombBody.clear();
             phase = Phase::Loading;
             slots[0]->loaded = slots[1]->loaded = false;
             loadingDeadline = Clock::now() + std::chrono::seconds(kLoadingTimeoutSeconds);
@@ -508,7 +509,6 @@ public:
             moveTick = 1;
             gameEpoch = Clock::now();
             lastCitySecond = 0;
-            cityHitSequence = 0;
             lastCityTrainHitPass[0] = lastCityTrainHitPass[1] = 0;
             lastCityDropPass = cityDropStartedAt = 0;
             nextMoveTick = Clock::now() + std::chrono::milliseconds(kMoveTickMs);
