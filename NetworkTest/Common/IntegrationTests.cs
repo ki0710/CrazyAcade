@@ -291,6 +291,8 @@ public static partial class NetworkIntegrationTests
             RequestErrorCase(server, new byte[] {1}, 1, true, 12);
             RequestErrorCase(server, new byte[0], uint.MaxValue, true, 12);
             RequestErrorCase(server, new byte[0], 1, false, 12);
+            RequestErrorCase(server, new byte[0], 0, true, 20);
+            RequestErrorCase(server, new byte[0], 1, false, 20);
             Console.WriteLine("PASS: CS_READY rejects invalid lengths/values/matchId/unapproved sessions; old version rejected");
 
             mark = server.Mark;

@@ -88,6 +88,76 @@ public static partial class NetworkIntegrationTests
         }
         Console.WriteLine("PASS: two live TCP clients, concurrent recovery, delayed read, City Bomb hit and subsequent Broadcast");
     }
+
+    static byte[] ReadRematchFrame(NetworkStream stream, int type, uint match, bool emptyBombs = false) {
+        var deadline = Stopwatch.StartNew();
+        for (;;) {
+            BroadcastFrame frame = BroadcastRead(stream, deadline);
+            Check(frame.Match == match, "rematch stream match identity");
+            if (frame.Type == type && (!emptyBombs || frame.Payload.Length == 10)) return frame.Payload;
+            Check(frame.Type == 17 || frame.Type == 7 || frame.Type == 9, "unexpected packet during rematch");
+        }
+    }
+
+    public static void RunRematch(string directory) {
+        using (App server = new App(Path.Combine(directory, "Server.exe"))) {
+            server.Wait("Server listening");
+            using (TcpClient first = Connect()) using (TcpClient second = Connect()) {
+                NetworkStream a = first.GetStream(), b = second.GetStream();
+                Send(a, 1, 0, 0, 1, 0, 19);
+                Check(Receive(a, 2)[0] == 1, "rematch P1 slot");
+                Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 19);
+                Check(Receive(b, 2)[0] == 2, "rematch P2 slot");
+                Receive(b, 3); Receive(a, 3);
+                Send(a, 15, 0, 1, 3); Receive(a, 3); Receive(b, 3);
+                Send(a, 15, 0, 2, 6); Receive(a, 3); Receive(b, 3);
+                Send(b, 15, 0, 2, 4); Receive(a, 3); Receive(b, 3);
+                var initial = BroadcastStart(a, b, 1);
+                Send(a, 20, 1); // While playing, must not produce a vote.
+                for (int hearts = 2; hearts >= 0; --hearts) {
+                    Send(a, 8, 1, Input(0, (uint)(3 - hearts), true));
+                    foreach (NetworkStream peer in new[] {a, b}) {
+                        var hit = ReadRematchFrame(peer, 9, 1);
+                        Check(hit.Length == 3 && hit[0] == hearts && hit[1] == 3,
+                              "Ice damage is authoritative before rematch");
+                    }
+                    if (hearts > 0)
+                        foreach (NetworkStream peer in new[] {a, b}) ReadRematchFrame(peer, 17, 1, true);
+                }
+                foreach (NetworkStream peer in new[] {a, b})
+                    Check(ReadRematchFrame(peer, 10, 1)[2] == 2, "P2 wins before voting");
+
+                Send(b, 20, 1); Send(b, 20, 1);
+                foreach (NetworkStream peer in new[] {a, b}) {
+                    var votes = ReadRematchFrame(peer, 21, 1);
+                    Check(votes.Length == 2 && votes[0] == 0 && votes[1] == 1, "P2-only consent on both sockets");
+                }
+                Send(b, 18, 1);
+                var recovered = ReadRematchFrame(b, 19, 1);
+                Check(recovered[4] == 1, "finished recovery between votes");
+                Send(a, 20, 1);
+                foreach (NetworkStream peer in new[] {a, b}) {
+                    var votes = ReadRematchFrame(peer, 21, 1);
+                    Check(votes[0] == 1 && votes[1] == 1, "recovery did not clear the first vote");
+                    var cancel = ReadRematchFrame(peer, 14, 1);
+                    Check(cancel.Length == 1 && cancel[0] == 4, "normal lobby return after both consent");
+                    var room = Receive(peer, 3);
+                    CheckRoomState(room, 2, 0, 0, 3, 6, 4, 1);
+                }
+                Check(Convert.ToBase64String(BroadcastStart(a, b, 2)) == Convert.ToBase64String(initial),
+                      "same TCP streams start a second match with fresh Player positions and empty Bombs");
+                Send(a, 20, 1);
+                Send(a, 8, 1, Input(8, uint.MaxValue, true));
+                Send(a, 8, 2, Input(8, 1));
+                var moved = ReadSamePlayers(a, b, 2);
+                Check(BroadcastWord(moved, 0) > BroadcastWord(initial, 0), "fresh movement accepted after old input");
+            }
+            server.Stop();
+        }
+        Console.WriteLine("PASS: same two TCP streams finish, vote, recover, return to lobby and start a fresh match");
+    }
+
     sealed class BroadcastFrame {
         public int Type;
         public uint Match;
@@ -138,6 +208,11 @@ public static partial class NetworkIntegrationTests
         byte[] snapshot = Receive(a, 6, match);
         Check(Convert.ToBase64String(snapshot) == Convert.ToBase64String(Receive(b, 6, match)),
               "Broadcast initial snapshots differ");
+        if (snapshot[0] == 3)
+            foreach (NetworkStream peer in new[] {a, b}) {
+                var ice = Receive(peer, 9, match);
+                Check(ice.Length == 3 && ice[0] == 3 && ice[1] == 3 && ice[2] == 0, "initial Ice hearts");
+            }
         Send(a, 12, match); Send(b, 12, match);
         Receive(a, 13, match); Receive(b, 13, match);
         return ReadSamePlayers(a, b, match); // Also consumes the initial empty Bomb frame.

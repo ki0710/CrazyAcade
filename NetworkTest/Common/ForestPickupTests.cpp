@@ -29,6 +29,17 @@ void Check(bool ok, const char* reason) {
     std::exit(1);
 }
 
+std::vector<Packet> TakeWire(std::vector<std::uint8_t>& wire) {
+    ReceiveBuffer buffer;
+    Check(buffer.Append(wire.data(), wire.size()), "buffer Room output");
+    wire.clear();
+    std::vector<Packet> output;
+    for (Packet packet; buffer.TryExtract(packet) == ExtractResult::PacketReady;)
+        output.push_back(std::move(packet));
+    Check(!buffer.HasIncompletePacket(), "complete Room frames");
+    return output;
+}
+
 struct TestRoom {
     Room room;
     MapItemState views[2];
@@ -66,19 +77,16 @@ struct TestRoom {
 
     std::vector<Packet> Tick(int ms) {
         room.TickMovement(room.gameEpoch + std::chrono::milliseconds(ms));
+        return TakeBroadcast();
+    }
+
+    std::vector<Packet> TakeBroadcast() {
         for (auto* client : room.slots) Check(client->Flush(), "flush Room output");
         auto& first = wireBySocket[room.slots[0]->socket];
         auto& second = wireBySocket[room.slots[1]->socket];
         Check(first == second, "both clients receive the same bytes");
-        ReceiveBuffer buffer;
-        Check(buffer.Append(first.data(), first.size()), "buffer Room output");
-        first.clear();
         second.clear();
-        std::vector<Packet> output;
-        for (Packet packet; buffer.TryExtract(packet) == ExtractResult::PacketReady;)
-            output.push_back(std::move(packet));
-        Check(!buffer.HasIncompletePacket(), "complete Room frames");
-        return output;
+        return TakeWire(first);
     }
 
     void Apply(const Packet& packet) {
@@ -587,6 +595,191 @@ void FullRecovery() {
     }
     std::puts("PASS: full recovery, duplicate/throttled requests, stale frames and object removal");
 }
+
+Packet Request(PacketType type, std::uint32_t matchId, std::vector<std::uint8_t> payload = {}) {
+    Packet packet;
+    packet.header.packetType = type;
+    packet.header.matchId = matchId;
+    packet.payload = std::move(payload);
+    return packet;
+}
+
+void RematchReset(int firstVoter) {
+    TestRoom test;
+    auto& room = test.room;
+    room.matchId = 2;
+    auto* const p1 = room.slots[0];
+    auto* const p2 = room.slots[1];
+    p1->ready = p2->ready = p1->loaded = p2->loaded = true;
+    p1->color = 6;
+    p2->color = 4;
+    room.mapItems.stage = 2;
+    room.mapItems.city.remaining[0] = 3;
+    room.mapItems.abilities[0] = {3, 4, 1.4f};
+    room.pickupCounts[0][1] = 2;
+    room.players[0].AcceptInput({kInputNone, 9});
+    Check(TryPlaceBomb(room.bombs, room.nextBombId, 1, room.players[0], room.mapItems.abilities[0],
+                       room.mapItems.board, 0), "place the lethal Bomb");
+    Check(TryPlaceBomb(room.bombs, room.nextBombId, 2, room.players[1], room.mapItems.abilities[1],
+                       room.mapItems.board, 900), "place the future Bomb");
+
+    const auto vote = Request(PacketType::CS_REMATCH, 2);
+    room.Handle(*p1, vote);
+    Check(test.TakeBroadcast().empty() && !room.rematchReady[0], "vote during play ignored");
+    const auto end = test.Tick(1060);
+    Check(!end.empty() && end.back().header.packetType == PacketType::SC_MATCH_END &&
+          room.phase == Room::Phase::Finished && room.bombs.size() == 1 && room.bombs[0].state == 2,
+          "finished game retains only the visible blast");
+    room.Handle(*p1, Request(PacketType::CS_REMATCH, 1));
+    Check(test.TakeBroadcast().empty(), "old match vote ignored");
+    room.Handle(*room.slots[firstVoter], vote);
+    room.Handle(*room.slots[firstVoter], vote);
+    room.Tick();
+    const auto one = test.TakeBroadcast();
+    const std::vector<std::uint8_t> oneVote = firstVoter == 0 ?
+        std::vector<std::uint8_t>{1, 0} : std::vector<std::uint8_t>{0, 1};
+    Check(one.size() == 1 && one[0].header.packetType == PacketType::SC_REMATCH_STATE &&
+          one[0].header.matchId == 2 && one[0].payload == oneVote && room.phase == Room::Phase::Finished,
+          "one vote changes only its owner and broadcasts once");
+
+    room.Handle(*p1, Request(PacketType::CS_RESYNC, 2));
+    Check(p1->Flush(), "flush finished recovery");
+    const auto recovered = TakeWire(wireBySocket[p1->socket]);
+    FullState state;
+    Check(recovered.size() == 1 && recovered[0].header.packetType == PacketType::SC_FULL_STATE &&
+          ReadFullState(recovered[0].payload, state) && state.finished && state.map.city.result == CityResult::Player2Win &&
+          room.rematchReady[firstVoter] && !room.rematchReady[1 - firstVoter],
+          "finished state is recoverable and does not consume the vote");
+    Match clientMatch;
+    clientMatch.id = 2;
+    bool rejected = false;
+    int playerId = 1;
+    MapItemState clientMap;
+    Check(Handle(recovered[0], playerId, rejected, clientMap, clientMatch) && clientMatch.finished,
+          "console can first learn the result through recovery");
+    clientMatch.rematchRequested = true;
+    Check(Handle(one[0], playerId, rejected, clientMap, clientMatch) &&
+          Handle(recovered[0], playerId, rejected, clientMap, clientMatch) && clientMatch.rematchRequested,
+          "console reads votes and retains its own request through recovery");
+
+    room.Handle(*room.slots[1 - firstVoter], vote);
+    room.Tick();
+    room.Tick();
+    const auto lobby = test.TakeBroadcast();
+    Check(lobby.size() == 3 && lobby[0].header.packetType == PacketType::SC_REMATCH_STATE &&
+          lobby[0].payload == (std::vector<std::uint8_t>{1, 1}) &&
+          lobby[1].header.packetType == PacketType::SC_MATCH_CANCEL && lobby[1].header.matchId == 2 &&
+          lobby[1].payload == (std::vector<std::uint8_t>{4}) && lobby[2].header.packetType == PacketType::SC_ROOM_STATE &&
+          lobby[2].payload == (std::vector<std::uint8_t>{2, 0, 0, 2, 6, 4, 1}),
+          "both votes close the finished match once and return to the same room");
+    Check(Handle(lobby[1], playerId, rejected, clientMap, clientMatch) && !clientMatch.id &&
+          !clientMatch.finished && !clientMatch.rematchRequested &&
+          Handle(recovered[0], playerId, rejected, clientMap, clientMatch),
+          "console accepts rematch cancellation and ignores old recovery");
+    Check(room.phase == Room::Phase::Lobby && room.slots[0] == p1 && room.slots[1] == p2 &&
+          !p1->ready && !p2->ready && !p1->loaded && !p2->loaded && !room.rematchReady[0] && !room.rematchReady[1] &&
+          room.bombs.empty() && room.pendingBombs.empty() && room.nextBombId == 1 && room.bombSequence == 0 &&
+          room.mapItems.board[6][2].obstacle != 9 && room.mapItems.board[6][12].obstacle != 9,
+          "old combat state is removed, room identity remains");
+    room.Handle(*p1, vote);
+    Check(test.TakeBroadcast().empty(), "finished vote cannot ready the lobby");
+
+    const auto ready = Request(PacketType::CS_READY, 0, {1});
+    room.Handle(*p1, ready);
+    room.Tick();
+    Check(room.phase == Room::Phase::Lobby, "one Ready does not start the new match");
+    room.Handle(*p2, ready);
+    room.Tick();
+    const auto loading = test.TakeBroadcast();
+    Check(room.matchId == 3 && room.phase == Room::Phase::Loading && !loading.empty() &&
+          loading.back().header.packetType == PacketType::SC_SNAPSHOT &&
+          ApplyMapItemPacket(loading.back(), clientMap) && clientMap.stage == 2 &&
+          clientMap.city.remaining[0] == 30 && clientMap.city.result == CityResult::Playing,
+          "new Ready starts a fresh City match");
+    for (int i = 0; i < 2; ++i) {
+        const auto& p = room.players[i];
+        const auto start = PlayerStartCell(2, i + 1);
+        const auto& a = clientMap.abilities[i];
+        Check(p.position.cell.x == start.x && p.position.cell.y == start.y &&
+              p.position.target.x == start.x && p.position.target.y == start.y && p.position.progress == 0 &&
+              p.position.facing == kInputDown && p.direction == kInputNone && p.lastSequence == 0 &&
+              a.speed == 1.0f && a.blastRange == 1 && a.bombLimit == 2 &&
+              room.pickupCounts[i][0] == 0 && room.pickupCounts[i][1] == 0 && room.pickupCounts[i][2] == 0,
+              "fresh Player position, movement, abilities and pickup totals");
+        room.Handle(*room.slots[i], Request(PacketType::CS_LOADED, 3));
+    }
+    room.Tick();
+    const auto started = test.TakeBroadcast();
+    BombFrame empty;
+    Check(started.size() == 3 && started.back().header.packetType == PacketType::SC_BOMB_STATE &&
+          ReadBombState(started.back().payload, empty) && empty.bombs.empty() && empty.sequence == 1,
+          "fresh Bomb frame has no previous objects");
+    room.Handle(*p1, Request(PacketType::CS_INPUT, 2, InputPayload(kInputRight, 99, true)));
+    room.TickMovement(room.gameEpoch + std::chrono::milliseconds(20));
+    Check(test.TakeBroadcast().empty() && room.bombs.empty() && room.players[0].lastSequence == 0,
+          "old movement and Bomb requests do not apply in the new game");
+    room.Handle(*p1, Request(PacketType::CS_INPUT, 3, InputPayload(kInputNone, 1, true)));
+    room.TickMovement(room.gameEpoch + std::chrono::milliseconds(40));
+    Check(room.bombs.size() == 1 && room.bombs[0].id == 1 && room.bombs[0].range == 1 &&
+          !room.bombs[0].hit[0] && !room.bombs[0].hit[1], "fresh input and Bomb ID, range and hit flags");
+    test.TakeBroadcast();
+    for (std::uint32_t input = 2; input <= 3; ++input) {
+        test.MoveTo(0, 9 - static_cast<int>(input), 5);
+        room.Handle(*p1, Request(PacketType::CS_INPUT, 3, InputPayload(kInputNone, input, true)));
+        room.TickMovement(room.gameEpoch + std::chrono::milliseconds(20 * (input + 1)));
+        test.TakeBroadcast();
+    }
+    Check(room.bombs.size() == 2 && room.bombs[1].id == 2 && room.nextBombId == 3 &&
+          room.mapItems.board[5][6].obstacle == 0, "restored limit permits two Bombs and rejects the third");
+}
+
+void RematchInvalidAndDeparture() {
+    for (const auto& invalid : {Request(PacketType::CS_REMATCH, 0), Request(PacketType::CS_REMATCH, 2),
+                                Request(PacketType::CS_REMATCH, 1, {1})}) {
+        TestRoom test;
+        test.room.phase = Room::Phase::Finished;
+        test.room.Handle(*test.room.slots[0], invalid);
+        Check(test.room.slots[0]->closing && !test.room.rematchReady[0], "invalid rematch request rejected");
+    }
+    {
+        TestRoom together;
+        auto& room = together.room;
+        room.phase = Room::Phase::Finished;
+        const auto vote = Request(PacketType::CS_REMATCH, 1);
+        room.Handle(*room.slots[0], vote);
+        room.Handle(*room.slots[1], vote);
+        room.Tick();
+        const auto frames = together.TakeBroadcast();
+        Check(frames.size() == 4 && frames[0].header.packetType == PacketType::SC_REMATCH_STATE &&
+              frames[1].header.packetType == PacketType::SC_REMATCH_STATE &&
+              frames[1].payload == (std::vector<std::uint8_t>{1, 1}) &&
+              frames[2].header.packetType == PacketType::SC_MATCH_CANCEL &&
+              frames[3].header.packetType == PacketType::SC_ROOM_STATE && room.phase == Room::Phase::Lobby,
+              "two votes in one receive batch return to the lobby once");
+    }
+    for (bool both : {false, true}) {
+        TestRoom test;
+        auto& room = test.room;
+        room.phase = Room::Phase::Finished;
+        const auto vote = Request(PacketType::CS_REMATCH, 1);
+        room.Handle(*room.slots[0], vote);
+        if (both) room.Handle(*room.slots[1], vote);
+        test.TakeBroadcast();
+        room.slots[1]->dead = true;
+        room.RemoveDead();
+        room.Tick();
+        auto& survivor = *room.slots[0];
+        Check(survivor.Flush(), "flush departure");
+        const auto frames = TakeWire(wireBySocket[survivor.socket]);
+        Check(frames.size() == 4 && frames[0].header.packetType == PacketType::SC_MATCH_CANCEL &&
+              frames[0].payload == (std::vector<std::uint8_t>{1}) &&
+              frames[2].header.packetType == PacketType::SC_PEER_LEFT &&
+              !room.rematchReady[0] && !room.rematchReady[1] && !room.slots[1] &&
+              room.phase == Room::Phase::Lobby && room.matchId == 1,
+              "departure in the same receive batch wins over rematch and clears consents");
+    }
+    std::puts("PASS: rematch codec, independent votes, recovery, cleanup, fresh input and departure");
+}
 }
 
 int main() {
@@ -603,6 +796,9 @@ int main() {
     CatchUpAndAbilities();
     ForestCombatAndFinish();
     FullRecovery();
+    RematchReset(0);
+    RematchReset(1);
+    RematchInvalidAndDeparture();
     WSACleanup();
     std::puts("PASS: Forest pickups and combat; City hit events, time, blast and landing order");
 }

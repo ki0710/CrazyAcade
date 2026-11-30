@@ -1,11 +1,55 @@
 # NetworkTest packet connection
 
+## Online rematch (November 30, protocol 19)
+
+After the result appears, each player presses R to vote. The result screen
+shows the server's P1 and P2 votes. With one vote, both clients stay on the
+result screen. With two votes, the server returns both clients to the lobby
+on the existing connections. Slots, host, colors and map selection stay in
+place. Players can change their selections in the lobby, then press R to
+Ready again. The regular loading handshake starts a fresh match ID.
+
+`CS_REMATCH` uses the finished match ID and an empty payload. The server
+accepts one vote per player and sends `SC_REMATCH_STATE` to both clients after
+each new vote. `SC_MATCH_CANCEL` reason 4 closes the previous match for a
+normal rematch. The following `SC_ROOM_STATE` reports both slots as unready.
+The server checks both live slots after processing departures. An opponent
+who disconnects still triggers the existing peer-left message, and any votes
+from that match are cleared.
+
+Retiring the round clears movement, Bombs, Bomb occupancy, input and effect
+state. The existing start-cell and snapshot flow restores default abilities
+and empty pickup counters. F5 on the result screen keeps accepted votes.
+Either `SC_MATCH_END` or a finished `SC_FULL_STATE` can open the same result
+screen and retire any pending City hit effect.
+
+Run the live same-connection regression after `build.cmd`.
+
+```powershell
+Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs
+[NetworkIntegrationTests]::RunRematch((Join-Path (Get-Location) 'NetworkTest/Common/build'))
+```
+
+### Project Progress Report notes
+
+- **Plan (6-4, 8-1, 8-2).** November 30 covers Player and Bomb reset for
+  rematches. The November 27 joint test added R-key voting and vote display.
+- **Implementation.** Reused the existing round cleanup, lobby, Ready and
+  snapshot flows. The November 29 recovery format is unchanged. The same
+  result screen now handles a normal finish and a finish learned by recovery.
+- **Reason and benefit.** Separate match-scoped votes let both clients agree
+  before a fresh round starts on the same connections. The usual loading
+  handshake supplies authoritative starting positions, abilities and Bomb state.
+- **Compatibility and follow-up.** Build the server and both clients for
+  protocol 19. December 1 retains repeated map, objective and resource
+  verification. December 4 retains the broader stale-packet and thread
+  shutdown work.
+
 ## Full-state recovery (November 29, protocol 18)
 
-Build the server, console client and game from this same revision. Protocol 18
-includes the City hit event introduced in protocol 17 and the recovery packets.
-It is not wire compatible with protocol 16 or 17. Existing packet numbers and
-their payloads are unchanged; City hit kind 7 is inside SC_EVENT, whereas
+Build the server, console client and game from this same revision using
+protocol 19. Protocol 18 introduced the recovery packets that protocol 19
+retains. City hit kind 7 is inside SC_EVENT, whereas
 CS_RESYNC and SC_FULL_STATE are packet types 18 and 19.
 
 The GUI requests CS_RESYNC (18, empty payload, current matchId) every three
@@ -206,8 +250,8 @@ three times to confirm the other player wins; use a fresh session for the other
 direction. For a draw, move both into the same blast area for their final heart.
 During an unfinished match close one window: the survivor should return to
 lobby. Relaunch the closed client, ready both, and check fresh positions, no
-old Bombs and normal movement. Online rematch after a completed result is not
-implemented; restart clients for another completed-match scenario. Stop the
+old Bombs and normal movement. After a completed result, press R in both
+windows to return to the lobby and Ready again. Stop the
 server with Enter after closing game windows. City combat is outside this
 verification; GUI rendering, sound, focus behavior and perceived timing still
 require observation by a person.
@@ -270,7 +314,7 @@ connect; subsequent communication uses nonblocking sockets.
 ## CrazyArcade online movement and Bomb/Ice combat
 
 Build Server.exe, Client.exe and CrazyArcade.exe from the same revision
-(protocol **18**). Run Server.exe on the host, then run
+(protocol **19**). Run Server.exe on the host, then run
 `CrazyArcade.exe --online <server IPv4>` on each PC. `--online` alone uses
 127.0.0.1:9000; launching without arguments keeps the local game.
 
@@ -288,7 +332,8 @@ is ignored). Placement uses the server's
 last completed tile, preserves the current direction, and is blocked by
 occupied cells and the owner's active Bomb limit (including visible blasts).
 Bombs, obstacle changes and Ice damage/results now come from the server.
-Online basic-item pickup is available in Forest and City. Online rematches are not implemented.
+Online basic-item pickup is available in Forest and City. Vote with R on the
+result screen to play another match on the same connection.
 
 ## Console movement diagnostic
 
@@ -342,7 +387,7 @@ size limit. Unknown packet types and invalid lengths are rejected.
 
 | Type | Value | Payload |
 | --- | --- | --- |
-| CS_HELLO | 1 | gameVersion uint16 (1), protocolVersion uint16 (18) |
+| CS_HELLO | 1 | gameVersion uint16 (1), protocolVersion uint16 (19) |
 | SC_WELCOME | 2 | playerId uint8 (1 or 2) |
 | SC_ROOM_STATE | 3 | count, P1 ready, P2 ready, map, P1 color, P2 color, hostId (uint8 each) |
 | SC_ERROR | 4 | errorCode uint16 |
@@ -355,10 +400,14 @@ size limit. Unknown packet types and invalid lengths are rejected.
 | CS_READY | 11 | ready uint8 (0 cancel, 1 ready), matchId=0 |
 | CS_LOADED | 12 | empty, matchId=current snapshot ID |
 | SC_MATCH_START | 13 | empty, matchId=current snapshot ID |
-| SC_MATCH_CANCEL | 14 | reason uint8 (1 departure, 2 timeout, 3 unready), matchId=canceled ID |
+| SC_MATCH_CANCEL | 14 | reason uint8 (1 departure, 2 timeout, 3 unready, 4 rematch), matchId=retired ID |
 | CS_SELECT | 15 | kind uint8 (1 map, 2 self color), value uint8; matchId=0 |
 | SC_PLAYER_STATE | 16 | serverTick uint32; P1 then P2, each [x, y, targetX, targetY, progress uint16, facing] |
 | SC_BOMB_STATE | 17 | serverTick uint32, Bomb sequence uint32, count uint16, full Bomb list |
+| CS_RESYNC | 18 | empty, matchId=current ID |
+| SC_FULL_STATE | 19 | recovery sequence, finished flag, pickup counts, map, Player and Bomb frames |
+| CS_REMATCH | 20 | empty, matchId=finished ID |
+| SC_REMATCH_STATE | 21 | P1 vote and P2 vote as uint8 (0 waiting, 1 agreed), matchId=finished ID |
 
 SC_PLAYER_STATE uses the active match ID and exactly 18 payload bytes.
 Coordinates are tile indices (x=column, y=row). Progress is measured in
@@ -377,7 +426,7 @@ state, payload length, IDs, error codes, and matchId before printing.
 
 ## Map and basic item state
 
-Build the server and both clients together for protocol version 17. Once both
+Build the server and both clients together for protocol version 19. Once both
 players are ready, the server queues the same initial snapshot for both.
 The snapshot contains the stage byte, 400 row-major cells, and the two
 players' abilities in player-ID order. Each cell contains four bytes:
@@ -463,7 +512,7 @@ the integration harness does not claim to force those conditions on TCP.
 
 ## Lobby ready/cancel test
 
-Build both applications together for protocol version 17. Versions 1 through 16
+Build both applications together for protocol version 19. Versions 1 through 18
 are rejected at HELLO. Existing packet
 numbers 1 through 10 are unchanged; CS_READY is 11.
 
@@ -644,8 +693,8 @@ On finish, final Player/Board/Bomb state precedes SC_STATE and SC_MATCH_END.
 The server's Finished phase blocks new movement, placement and damage.
 Unexploded Bombs are canceled and visible blasts expire without damage; Bomb
 cleanup packets remain valid after the result. The UI applies the same final
-hearts and game_winner, redraws the result, and does not advertise a local R
-restart as an online rematch. Cancellation/disconnect clears the online view.
+hearts and game_winner, redraws the result, and accepts R as an online rematch
+vote. Cancellation and disconnect clear the online view.
 
 Run the existing integration suite first, then these additional live checks:
 
