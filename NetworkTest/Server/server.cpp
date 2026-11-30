@@ -133,6 +133,7 @@ public:
     MapItemState mapItems;
     enum class Phase { Lobby, Loading, Playing, Finished };
     Phase phase = Phase::Lobby;
+    bool rematchReady[2]{};
     std::uint32_t matchId = 0; // Monotonic for this server lifetime; never reused.
     Clock::time_point loadingDeadline;
     MovingPlayer players[2];
@@ -310,6 +311,7 @@ public:
         if (phase == Phase::Lobby) return;
         CancelPlantedBombs(bombs, mapItems.board);
         ResetCombat();
+        rematchReady[0] = rematchReady[1] = false;
         phase = Phase::Lobby;
         for (auto* slot : slots) {
             if (!slot) continue;
@@ -468,6 +470,10 @@ public:
         }
     }
     void Tick() {
+        if (phase == Phase::Finished && BothActive() && rematchReady[0] && rematchReady[1]) {
+            Cancel(CancelReason::Rematch);
+            return;
+        }
         if (phase == Phase::Lobby && BothActive() && slots[0]->ready && slots[1]->ready) {
             // Refuse exhaustion instead of reusing an old match identity.
             if (matchId == (std::numeric_limits<std::uint32_t>::max)()) return;
@@ -537,6 +543,21 @@ public:
             unsigned(first), unsigned(second), unsigned(map), unsigned(color1), unsigned(color2), unsigned(host));
     }
     void Handle(Client& client, const Packet& packet) {
+        if (packet.header.packetType == PacketType::CS_REMATCH) {
+            const auto id = packet.header.matchId;
+            if (client.playerId < 1 || client.playerId > 2 ||
+                slots[client.playerId - 1] != &client || !packet.payload.empty() || !id || id > matchId) {
+                Reject(client, ErrorCode::BadRequest);
+                return;
+            }
+            if (phase != Phase::Finished || id != matchId || !BothActive()) return;
+            auto& ready = rematchReady[client.playerId - 1];
+            if (ready) return;
+            ready = true;
+            Broadcast(PacketType::SC_REMATCH_STATE, {static_cast<std::uint8_t>(rematchReady[0]),
+                                                    static_cast<std::uint8_t>(rematchReady[1])}, matchId);
+            return;
+        }
         if (packet.header.packetType == PacketType::CS_RESYNC) {
             if (client.playerId < 1 || client.playerId > 2 ||
                 slots[client.playerId - 1] != &client || !packet.payload.empty() ||

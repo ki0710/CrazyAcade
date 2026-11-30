@@ -3,10 +3,9 @@
 
 namespace network {
 constexpr std::uint16_t kGameVersion = 1;
-// 17 is already used by origin/main's City hit events.
-constexpr std::uint16_t kProtocolVersion = 18;
+constexpr std::uint16_t kProtocolVersion = 19;
 constexpr int kLoadingTimeoutSeconds = 10;
-enum class CancelReason : std::uint8_t { PeerLeft = 1, Timeout = 2, Unready = 3 };
+enum class CancelReason : std::uint8_t { PeerLeft = 1, Timeout = 2, Unready = 3, Rematch = 4 };
 enum class ErrorCode : std::uint16_t { RoomFull = 1, BadRequest = 2, VersionMismatch = 3, Timeout = 4,
     SelectionDenied = 5 };
 enum class SelectKind : std::uint8_t { Map = 1, Color = 2 };
@@ -34,6 +33,13 @@ inline bool ReadReadyPayload(const std::vector<std::uint8_t>& payload, bool& rea
     if (payload.size() != 1 || payload[0] > 1) return false;
     ready = payload[0] != 0;
     return true;
+}
+inline bool ValidRematchStatePayload(const std::vector<std::uint8_t>& payload) {
+    return payload.size() == 2 && payload[0] <= 1 && payload[1] <= 1;
+}
+inline bool ValidCancelPayload(const std::vector<std::uint8_t>& payload) {
+    return payload.size() == 1 && payload[0] >= static_cast<std::uint8_t>(CancelReason::PeerLeft) &&
+           payload[0] <= static_cast<std::uint8_t>(CancelReason::Rematch);
 }
 inline bool ValidRoomStatePayload(const std::vector<std::uint8_t>& payload) {
     return payload.size() == 7 && payload[0] <= 2 &&

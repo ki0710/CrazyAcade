@@ -234,6 +234,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static std::uint8_t onlinePlayerId = 0;
     static std::uint32_t onlineMatchId = 0, previousMatchId = 0, inputSequence = 0, playerTick = 0;
     static bool onlinePlaying = false;
+    static bool rematchReady[2]{}, rematchRequested = false;
     static std::uint8_t sentDirection = network::kInputNone;
     static std::vector<std::uint8_t> roomState;
     static int requestedColor = -1; // Input cursor for presses before the server responds.
@@ -268,6 +269,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             ice = {};
             game_end = false;
             game_winner = 0;
+            rematchReady[0] = rematchReady[1] = rematchRequested = false;
             inputSequence = playerTick = fullStateSequence = 0;
             nextResync = 0;
             sentDirection = kInputNone;
@@ -336,7 +338,12 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 }
                 return 0;
             }
-            if (msg != WM_KEYDOWN || roomState.empty() || game_end || (lParam & (1L << 30))) return 0;
+            if (!firstKeyDown || roomState.empty()) return 0;
+            if (game_end) {
+                if (wParam == 'R' && onlineMatchId && !rematchRequested && !rematchReady[onlinePlayerId - 1])
+                    rematchRequested = send(PacketType::CS_REMATCH, onlineMatchId, {});
+                return 0;
+            }
             if (wParam == 'C' || (!onlineMatchId && wParam == 'R')) {
                 send(PacketType::CS_READY, 0, {static_cast<std::uint8_t>(wParam == 'R')});
             } else if (!onlineMatchId) {
@@ -520,9 +527,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     redraw = true;
                     break;
                 }
+                case PacketType::SC_REMATCH_STATE:
+                    invalid = !onlineMatchId || id != onlineMatchId || !ValidRematchStatePayload(payload);
+                    if (!invalid) {
+                        rematchReady[0] = payload[0] != 0;
+                        rematchReady[1] = payload[1] != 0;
+                        redraw = true;
+                    }
+                    break;
                 case PacketType::SC_MATCH_CANCEL:
-                    invalid = !onlineMatchId || id != onlineMatchId || payload.size() != 1 ||
-                        payload[0] < 1 || payload[0] > 3;
+                    invalid = !onlineMatchId || id != onlineMatchId || !ValidCancelPayload(payload);
                     if (!invalid) {
                         clearOnlineDisplay();
                         onlineMap = MapItemState{};
@@ -1400,9 +1414,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     TransparentBlt(mem, 1100, 400, 348, 65, gameEndDC, 0, 65, 348, 65, RGB(255, 0, 255));
                 }
               
-                if (onlineConnection)
-                    DrawOutlinedText(mem, 400, 600, L"온라인 재경기는 아직 지원하지 않습니다.");
-                else
+                if (onlineConnection) {
+                    DrawOutlinedText(mem, resultCenterX, 500, L"R : 재경기 동의", true);
+                    const auto votes = std::wstring(rematchReady[0] ? L"P1 : 동의" : L"P1 : 대기") +
+                        (rematchReady[1] ? L"    P2 : 동의" : L"    P2 : 대기");
+                    DrawOutlinedText(mem, resultCenterX, 555, votes.c_str(), true);
+                    if (rematchReady[onlinePlayerId - 1])
+                        DrawOutlinedText(mem, resultCenterX, 610, L"상대방의 동의를 기다리는 중", true);
+                } else
                     DrawOutlinedText(mem, 500, 600,L"다시 시작하려면 R을 누르시오 .");
                 SelectObject(gameEndDC, oldGameEndBitmap);
                 DeleteObject(gameEndBitmap);

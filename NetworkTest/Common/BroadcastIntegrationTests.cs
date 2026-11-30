@@ -23,8 +23,8 @@ public static partial class NetworkIntegrationTests
             server.Wait("Server listening");
             using (TcpClient first = Connect()) using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 18); Receive(a, 2); Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 18); Receive(b, 2); Receive(b, 3); Receive(a, 3);
+                Send(a, 1, 0, 0, 1, 0, 19); Receive(a, 2); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 19); Receive(b, 2); Receive(b, 3); Receive(a, 3);
                 Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
                 byte[] initialPositions = BroadcastStart(a, b, 1);
                 // Both clients ask at nearly the same time; one does not read immediately.
@@ -148,8 +148,8 @@ public static partial class NetworkIntegrationTests
             using (TcpClient first = Connect())
             using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 18); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 18); Check(Receive(b, 2)[0] == 2, "second slot");
+                Send(a, 1, 0, 0, 1, 0, 19); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 19); Check(Receive(b, 2)[0] == 2, "second slot");
                 Receive(b, 3); Receive(a, 3);
                 // Reuse the existing guaranteed City movement lane, independent of random obstacles.
                 Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
@@ -221,7 +221,7 @@ public static partial class NetworkIntegrationTests
                 }
                 using (TcpClient replacement = Connect()) {
                     NetworkStream fresh = replacement.GetStream();
-                    Send(fresh, 1, 0, 0, 1, 0, 18);
+                    Send(fresh, 1, 0, 0, 1, 0, 19);
                     byte[] welcome = Receive(fresh, 2);
                     Check(welcome.Length == 1 && welcome[0] == slowId, "new connection must reuse free slot");
                     byte[] room = Receive(fresh, 3), peerRoom = Receive(healthy, 3);
