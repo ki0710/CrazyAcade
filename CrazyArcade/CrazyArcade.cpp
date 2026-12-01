@@ -263,10 +263,14 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             p1bombs.clear();
             p2bombs.clear();
             onlineBombFrame = BombFrame{};
-            for (int y = 0; y < MAP_TILES; ++y)
-                for (int x = 0; x < MAP_TILES; ++x)
-                    if (board[y][x].obstacle == 9) board[y][x].obstacle = 0;
+            for (auto& row : board)
+                for (auto& cell : row) cell = {};
             ice = {};
+            p1.SetCurrentApple(0);
+            p2.SetCurrentApple(0);
+            p1Applebox = p2Applebox = 0;
+            p1currentTime = p2currentTime = kCityStartSeconds;
+            train = Train{};
             game_end = false;
             game_winner = 0;
             rematchReady[0] = rematchReady[1] = rematchRequested = false;
@@ -416,7 +420,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     p1currentTime = onlineMap.city.remaining[0];
                     p2currentTime = onlineMap.city.remaining[1];
                     if (onlineMap.stage == 2) {
-                        train = Train{};
                         init_train(train);
                         ApplyOnlineTrain(train, onlineMap.city);
                     }

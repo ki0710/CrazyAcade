@@ -19,7 +19,10 @@ from that match are cleared.
 
 Retiring the round clears movement, Bombs, Bomb occupancy, input and effect
 state. The existing start-cell and snapshot flow restores default abilities
-and empty pickup counters. F5 on the result screen keeps accepted votes.
+and empty pickup counters. Returning to the lobby also clears the retired
+board, Forest totals, Ice hearts/result, and City clock, train and drops.
+The selected map remains in the room; the server generates its new board
+when both players Ready again. F5 on the result screen keeps accepted votes.
 Either `SC_MATCH_END` or a finished `SC_FULL_STATE` can open the same result
 screen and retire any pending City hit effect.
 

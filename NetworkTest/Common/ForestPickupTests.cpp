@@ -733,6 +733,64 @@ void RematchReset(int firstVoter) {
           room.mapItems.board[5][6].obstacle == 0, "restored limit permits two Bombs and rejects the third");
 }
 
+void RematchWorldReset() {
+    TestRoom test;
+    auto& room = test.room;
+    const auto ready = Request(PacketType::CS_READY, 0, {1});
+    for (int stage : {1, 3, 2, 2, 1}) {
+        room.phase = Room::Phase::Finished;
+        room.mapItems.stage = stage;
+        room.mapItems.board[0][0] = {0, 0, 1, 2}; // An exposed item from the retired round.
+        room.mapItems.abilities[0] = {3, 4, 1.4f};
+        room.mapItems.forest.carried[0] = 3;
+        room.mapItems.forest.deposited[0] = 10;
+        room.mapItems.forest.winner = 1;
+        room.mapItems.ice.hearts[0] = 0;
+        room.mapItems.ice.result = IceResult::Player2Win;
+        room.mapItems.city.remaining[0] = 0;
+        room.mapItems.city.result = CityResult::Player2Win;
+        room.mapItems.city.trainStep = kCityDropTrainStep;
+        room.mapItems.city.fallingItems[0] = {kCityDropStartX, kCityDropStartY, kCityClockItem};
+        room.lastCitySecond = room.lastCityDropPass = room.cityDropStartedAt = 6;
+        room.lastCityTrainHitPass[0] = 2;
+        room.cityDropTargets[0] = {5, 7};
+
+        const auto vote = Request(PacketType::CS_REMATCH, room.matchId);
+        for (auto* slot : room.slots) room.Handle(*slot, vote);
+        room.Tick();
+        test.TakeBroadcast();
+        const auto& world = room.mapItems;
+        Check(room.phase == Room::Phase::Lobby && world.stage == stage &&
+              world.board[0][0].item == 0 && world.board[0][0].tile == 0 &&
+              world.abilities[0].blastRange == 1 && world.forest.carried[0] == 0 &&
+              world.forest.deposited[0] == 0 && world.forest.winner == 0 &&
+              world.ice.hearts[0] == 3 && world.ice.hearts[1] == 3 && world.ice.result == IceResult::Playing &&
+              world.city.remaining[0] == 30 && world.city.remaining[1] == 30 &&
+              world.city.result == CityResult::Playing && world.city.trainStep == 0 &&
+              world.city.fallingItems[0].item == 0 && !room.lastCitySecond &&
+              !room.lastCityDropPass && !room.cityDropStartedAt && !room.lastCityTrainHitPass[0] &&
+              room.cityDropTargets[0].x == 0 && room.cityDropTargets[0].y == 0,
+              "rematch lobby retires the entire old world and preserves the map selection");
+
+        const auto retiredMatch = room.matchId;
+        for (auto* slot : room.slots) room.Handle(*slot, ready);
+        room.Tick();
+        const auto loading = test.TakeBroadcast();
+        MapItemState next;
+        for (const auto& packet : loading)
+            if (packet.header.packetType == PacketType::SC_SNAPSHOT)
+                Check(ApplyMapItemPacket(packet, next), "apply new map to the client");
+        Check(room.phase == Room::Phase::Loading && room.matchId == retiredMatch + 1 && next.stage == stage &&
+              (next.board[0][0].obstacle == 1 || next.board[0][0].item == 0) &&
+              next.forest.carried[0] == 0 && next.forest.deposited[0] == 0 && next.forest.winner == 0 &&
+              next.ice.hearts[0] == 3 && next.ice.hearts[1] == 3 &&
+              next.city.remaining[0] == 30 && next.city.remaining[1] == 30 &&
+              next.city.trainStep == 0 && next.city.fallingItems[0].item == 0,
+              "repeated rematch snapshots contain only the selected map's fresh world");
+    }
+    std::puts("PASS: repeated Forest/Ice/City rematches clear board, objectives, train and drops");
+}
+
 void RematchInvalidAndDeparture() {
     for (const auto& invalid : {Request(PacketType::CS_REMATCH, 0), Request(PacketType::CS_REMATCH, 2),
                                 Request(PacketType::CS_REMATCH, 1, {1})}) {
@@ -798,6 +856,7 @@ int main() {
     FullRecovery();
     RematchReset(0);
     RematchReset(1);
+    RematchWorldReset();
     RematchInvalidAndDeparture();
     WSACleanup();
     std::puts("PASS: Forest pickups and combat; City hit events, time, blast and landing order");
