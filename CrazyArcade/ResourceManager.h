@@ -55,6 +55,11 @@ enum class BitmapID {
 	ItemBombCount,
 	ItemSpeed,
     // 필요한 리소스 계속 추가
+    GameLogin,
+    StageSelect,
+    Player1Check,
+    Player2Check,
+    GameUi,
     Game_end,
     Count   //마지막 값
 };

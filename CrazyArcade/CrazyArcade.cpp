@@ -1166,10 +1166,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			p1bombs.clear();
 			p2bombs.clear();
             //캐릭터 색상 원래대로 복구
-			HBITMAP original = ResourceManager::GetBitmap(BitmapID::Player1Moving);
-			DeleteObject(original);
-			original = ResourceManager::GetBitmap(BitmapID::Player2Moving);
-			DeleteObject(original);
 			ResourceManager::SetBitmap(BitmapID::Player1Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
 			ResourceManager::SetBitmap(BitmapID::Player2Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
 
@@ -1200,46 +1196,43 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (!game_started) {
                 
 				// 게임이 시작되지 않은 상태에서의 처리
-				HBITMAP loginBitmap = LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_GAME_LOGIN));
+				HBITMAP loginBitmap = ResourceManager::GetBitmap(BitmapID::GameLogin);
 				HDC loginDC = CreateCompatibleDC(mem);
 				HBITMAP oldLoginBitmap = (HBITMAP)SelectObject(loginDC, loginBitmap);
 				StretchBlt(mem, 0, 0, 1500, 900, loginDC, 0, 0, 800, 600, SRCCOPY);
 				SelectObject(loginDC, oldLoginBitmap);
-				DeleteObject(loginBitmap);
 				DeleteDC(loginDC);
 			
             }
             else if (game_started) {
 				// 게임이 시작된 상태에서의 처리
                 if (selected_stage == 0) {
-					HBITMAP selectStageBitmap = LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_SELECT_STAGE));
+					HBITMAP selectStageBitmap = ResourceManager::GetBitmap(BitmapID::StageSelect);
 					HDC selectStageDC = CreateCompatibleDC(mem);
 					HBITMAP oldSelectStageBitmap = (HBITMAP)SelectObject(selectStageDC, selectStageBitmap);
 					StretchBlt(mem, 0, 0, 1500, 900, selectStageDC, 0, 0, 1500, 900, SRCCOPY);
 					SelectObject(selectStageDC, oldSelectStageBitmap);
-					DeleteObject(selectStageBitmap);
 
                     //체크표시 그리기
                     constexpr int checkWidth = 100, checkHeight = 50;
-                    const auto drawCheck = [&](int id, int x, int y) {
-                        HBITMAP bitmap = LoadBitmap(g_hInst, MAKEINTRESOURCE(id));
+                    const auto drawCheck = [&](BitmapID id, int x, int y) {
+                        HBITMAP bitmap = ResourceManager::GetBitmap(id);
                         HBITMAP oldBitmap = (HBITMAP)SelectObject(selectStageDC, bitmap);
                         TransparentBlt(mem, x, y, checkWidth, checkHeight, selectStageDC,
                             0, 0, 224, 150, RGB(255, 0, 255));
                         SelectObject(selectStageDC, oldBitmap);
-                        DeleteObject(bitmap);
                     };
                     if (onlineConnection) {
                         if (!roomState.empty()) {
                             // Swatch centers in the stage selection bitmap, in color-index order.
                             constexpr int colorCenters[] = {264, 421, 570, 730, 885, 1040, 1195};
                             const int centerX = colorCenters[roomState[3 + onlinePlayerId]];
-                            drawCheck(onlinePlayerId == 1 ? IDB_BITMAP_P1_CHECK : IDB_BITMAP_P2_CHECK,
+                            drawCheck(onlinePlayerId == 1 ? BitmapID::Player1Check : BitmapID::Player2Check,
                                 centerX - checkWidth / 2, 738 - checkHeight / 2);
                         }
                     } else {
-                        drawCheck(IDB_BITMAP_P1_CHECK, p1_check_color_pos, 670);
-                        drawCheck(IDB_BITMAP_P2_CHECK, p2_check_color_pos, 640);
+                        drawCheck(BitmapID::Player1Check, p1_check_color_pos, 670);
+                        drawCheck(BitmapID::Player2Check, p2_check_color_pos, 640);
                     }
                     DeleteDC(selectStageDC);
                 }
@@ -1247,12 +1240,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     //공통UI 출력
 
 					//게임 UI 출력
-                    HBITMAP gameui = LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_GAMEUI));
+                    HBITMAP gameui = ResourceManager::GetBitmap(BitmapID::GameUi);
                     HDC uiDC = CreateCompatibleDC(mem);
                     HBITMAP oldUIBitmap = (HBITMAP)SelectObject(uiDC, gameui);
                     StretchBlt(mem, 0, 0, 1450, 900, uiDC, 0, 0, 1040, 780, SRCCOPY);
                     SelectObject(uiDC, oldUIBitmap);
-                    DeleteObject(gameui);
                     DeleteDC(uiDC);
 					HBITMAP p1bitmap = ResourceManager::GetBitmap(BitmapID::Player1Moving);
 					HBITMAP p2bitmap = ResourceManager::GetBitmap(BitmapID::Player2Moving);
@@ -1394,7 +1386,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (game_end) {
 				
                 DrawDarkOverlay(mem, 1500, 900);
-                HBITMAP gameEndBitmap = LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_GAME_END));
+                HBITMAP gameEndBitmap = ResourceManager::GetBitmap(BitmapID::Game_end);
                 HDC gameEndDC = CreateCompatibleDC(mem);
                 HBITMAP oldGameEndBitmap = (HBITMAP)SelectObject(gameEndDC, gameEndBitmap);
                 RECT client{};
@@ -1427,7 +1419,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 } else
                     DrawOutlinedText(mem, 500, 600,L"다시 시작하려면 R을 누르시오 .");
                 SelectObject(gameEndDC, oldGameEndBitmap);
-                DeleteObject(gameEndBitmap);
                 DeleteDC(gameEndDC);
             }
             BitBlt(hdc, 0, 0, 1500, 900, mem, 0, 0, SRCCOPY);
@@ -1441,6 +1432,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_DESTROY:
         KillTimer(hWnd, TIMER_ID);
+        PlaySound(nullptr, nullptr, 0);
        
         PostQuitMessage(0);
         return 0;

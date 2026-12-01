@@ -23,6 +23,8 @@ and empty pickup counters. Returning to the lobby also clears the retired
 board, Forest totals, Ice hearts/result, and City clock, train and drops.
 The selected map remains in the room; the server generates its new board
 when both players Ready again. F5 on the result screen keeps accepted votes.
+The lobby, game UI and result bitmaps stay loaded across rounds and are
+released by the client resource manager when the window closes.
 Either `SC_MATCH_END` or a finished `SC_FULL_STATE` can open the same result
 screen and retire any pending City hit effect.
 

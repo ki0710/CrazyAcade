@@ -31,6 +31,11 @@ void ResourceManager::LoadAll(HINSTANCE hInst) {
     bitmapMap[BitmapID::PlayerMovingMask] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER_MASK));
     bitmapMap[BitmapID::ForestApple] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_Forest_APPLE));
     bitmapMap[BitmapID::ForestAppleBox] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_FOREST_APPLEBOX));
+    bitmapMap[BitmapID::GameLogin] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_GAME_LOGIN));
+    bitmapMap[BitmapID::StageSelect] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_SELECT_STAGE));
+    bitmapMap[BitmapID::Player1Check] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_P1_CHECK));
+    bitmapMap[BitmapID::Player2Check] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_P2_CHECK));
+    bitmapMap[BitmapID::GameUi] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_GAMEUI));
     bitmapMap[BitmapID::Game_end] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_GAME_END));
     bitmapMap[BitmapID::ItemPower] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_ITEM_POWER));
     bitmapMap[BitmapID::ItemBombCount] = LoadBitmap(hInst, MAKEINTRESOURCE(IDB_BITMAP_ITEM_BOMBS));
@@ -70,10 +75,9 @@ HBITMAP ResourceManager::GetBitmap(BitmapID id) {
 }
 
 void ResourceManager::SetBitmap(BitmapID id, HBITMAP hBitmap) {
-    // 기존 비트맵 있으면 삭제
-    if (bitmapMap[id]) {
-        DeleteObject(bitmapMap[id]);
-    }
-    bitmapMap[id] = hBitmap;
+    if (!hBitmap) return;
+    auto& current = bitmapMap[id];
+    if (current == hBitmap) return;
+    if (current) DeleteObject(current);
+    current = hBitmap;
 }
-
