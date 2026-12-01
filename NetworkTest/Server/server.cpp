@@ -307,10 +307,18 @@ public:
         for (auto& counts : pickupCounts) for (int& count : counts) count = 0;
         lastBombBody.clear();
     }
+    void ResetMatchWorld() {
+        const int selectedStage = mapItems.stage;
+        mapItems = MapItemState{};
+        mapItems.stage = selectedStage;
+        lastCitySecond = lastCityDropPass = cityDropStartedAt = 0;
+        for (auto& pass : lastCityTrainHitPass) pass = 0;
+        for (auto& target : cityDropTargets) target = {};
+    }
     void Cancel(CancelReason reason) {
         if (phase == Phase::Lobby) return;
-        CancelPlantedBombs(bombs, mapItems.board);
         ResetCombat();
+        ResetMatchWorld();
         rematchReady[0] = rematchReady[1] = false;
         phase = Phase::Lobby;
         for (auto* slot : slots) {
@@ -477,9 +485,8 @@ public:
         if (phase == Phase::Lobby && BothActive() && slots[0]->ready && slots[1]->ready) {
             // Refuse exhaustion instead of reusing an old match identity.
             if (matchId == (std::numeric_limits<std::uint32_t>::max)()) return;
+            ResetMatchWorld();
             const int stage = mapItems.stage;
-            mapItems = MapItemState{};
-            mapItems.stage = stage;
             if (stage == 3) init_board_Ice(mapItems.board);
             else if (stage == 2) init_board_City(mapItems.board);
             else init_board_Forest(mapItems.board);
@@ -514,9 +521,6 @@ public:
             phase = Phase::Playing; // Exactly one transition/broadcast, including duplicate LOADED.
             moveTick = 1;
             gameEpoch = Clock::now();
-            lastCitySecond = 0;
-            lastCityTrainHitPass[0] = lastCityTrainHitPass[1] = 0;
-            lastCityDropPass = cityDropStartedAt = 0;
             nextMoveTick = Clock::now() + std::chrono::milliseconds(kMoveTickMs);
             Broadcast(PacketType::SC_MATCH_START, {}, matchId);
             BroadcastPlayers();
