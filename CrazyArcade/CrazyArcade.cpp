@@ -1142,8 +1142,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				PlaySound(NULL, NULL, NULL);
                 PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Login.wav"), NULL, SND_LOOP | SND_ASYNC);
             if (selected_stage == 1) {
-                p1.Init_Player({ 8, 18 });
-                p1.Init_Player({ 11, 18 });
+                const auto p1_start_point = PlayerStartCell(1, 1);
+                const auto p2_start_point = PlayerStartCell(1, 2);
+                p1.Init_Player({p1_start_point.x, p1_start_point.y});
+                p2.Init_Player({p2_start_point.x, p2_start_point.y});
                 p1Applebox = 0;
                 p2Applebox = 0;
             }
