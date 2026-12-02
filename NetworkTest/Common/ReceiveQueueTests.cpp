@@ -227,7 +227,11 @@ void FullQueueReceiverShutdown() {
             LoopbackClient first(queue, 201), second(queue, 202);
             first.SendInputs(1); second.SendInputs(1);
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
-            // No consumer frees capacity. Client destructors must stop and join anyway.
+            // No consumer frees capacity. Stop all first, and verify repeat stop
+            // and destructor cleanup are harmless while producers are blocked.
+            first.receiver->RequestStop();
+            second.receiver->RequestStop();
+            first.receiver->RequestStop();
         }
         const auto batch = queue.Take();
         Check(batch.size() == 256, "stopping receivers modified the full queue");

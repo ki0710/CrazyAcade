@@ -1,5 +1,21 @@
 # NetworkTest packet connection
 
+## Match boundaries and shutdown
+
+Protocol 19 retains the match ID in every match frame. On cancellation the
+server clears the match world, timers and recovery throttle while retaining the
+connections, selected map and colors. A new match receives a new ID. Both
+clients ignore complete retired-match frames; the server ignores late input,
+loading, recovery and rematch requests. TCP bytes and queued partial frames
+must stay in FIFO order, so they are not truncated to clear a match.
+
+Server shutdown requests stop for all receivers before joining them. Each
+client owns its socket until its receiver has exited; its Session closes the
+socket once. The GUI worker uses nonblocking I/O and bounded select waits,
+checks the atomic stop request, then is joined before connection state is
+destroyed. ReceiveQueueTests covers repeated stop with a full queue; the
+live RunRematch test covers delayed requests and current-match recovery.
+
 ## Online rematch (November 30, protocol 19)
 
 After the result appears, each player presses R to vote. The result screen
