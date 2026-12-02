@@ -104,7 +104,14 @@ static void TestPlayerMovement() {
     PacketHeader header;
     assert(DecodeHeader(wire.data(), wire.size(), header) &&
            header.matchId == 3 && header.packetType == PacketType::SC_PLAYER_STATE);
-    assert(HelloPayload() == (std::vector<std::uint8_t>{0, 1, 0, 19}));
+    assert(HelloPayload() == (std::vector<std::uint8_t>{0, 1, 0, 20}));
+    std::uint32_t tick = 0;
+    assert(ReadResyncPayload(ResyncPayload(0x12345678), tick) && tick == 0x12345678);
+    assert(!ReadResyncPayload({}, tick));
+    assert(ValidLeavePayload({1, static_cast<std::uint8_t>(LeaveReason::Timeout)}));
+    assert(!ValidLeavePayload({1, 0}));
+    assert(HasSequenceGap(1, 3) && HasSequenceGap(0, 2));
+    assert(!HasSequenceGap(1, 2) && !HasSequenceGap(2, 1) && !HasSequenceGap(2, 2));
     std::cout << "Server movement rules and SC_PLAYER_STATE wire tests passed.\n";
 }
 
@@ -112,7 +119,8 @@ int main() {
     using namespace network;
     TestPlayerMovement();
     for (PacketType type : {PacketType::CS_LOADED, PacketType::SC_MATCH_START, PacketType::SC_MATCH_CANCEL,
-                            PacketType::CS_REMATCH, PacketType::SC_REMATCH_STATE}) {
+                            PacketType::CS_REMATCH, PacketType::SC_REMATCH_STATE,
+                            PacketType::CS_HEARTBEAT, PacketType::SC_HEARTBEAT}) {
         std::vector<std::uint8_t> payload;
         if (type == PacketType::SC_MATCH_CANCEL) payload = {static_cast<std::uint8_t>(CancelReason::Rematch)};
         if (type == PacketType::SC_REMATCH_STATE) payload = {1, 0};

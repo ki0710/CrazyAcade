@@ -505,6 +505,7 @@ void FullRecovery() {
     Packet request;
     request.header.packetType = PacketType::CS_RESYNC;
     request.header.matchId = room.matchId;
+    request.payload = ResyncPayload(0);
     room.Handle(*room.slots[0], request);
     room.Handle(*room.slots[0], request); // Duplicate is rate limited.
     room.Handle(*room.slots[1], request);
@@ -597,6 +598,7 @@ void FullRecovery() {
 }
 
 Packet Request(PacketType type, std::uint32_t matchId, std::vector<std::uint8_t> payload = {}) {
+    if (type == PacketType::CS_RESYNC && payload.empty()) payload = ResyncPayload(0);
     Packet packet;
     packet.header.packetType = type;
     packet.header.matchId = matchId;

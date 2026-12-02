@@ -46,6 +46,8 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
     if (gamePacket && IsRetiredMatch(packet.header.matchId, match.previous, match.id)) return true;
     const auto& payload = packet.payload;
     switch (packet.header.packetType) {
+    case PacketType::SC_HEARTBEAT:
+        return playerId && payload.empty();
     case PacketType::SC_WELCOME:
         if (playerId || payload.size() != 1 || payload[0] < 1 || payload[0] > 2) return false;
         playerId = payload[0];
@@ -58,9 +60,9 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
             unsigned(payload[4]), unsigned(payload[5]), unsigned(payload[6]));
         return true;
     case PacketType::SC_PEER_LEFT:
-        if (!playerId || payload.size() != 1 || payload[0] < 1 || payload[0] > 2 ||
+        if (!playerId || !ValidLeavePayload(payload) ||
             payload[0] == playerId) return false;
-        std::printf("SC_PEER_LEFT: Player ID=%u\n", unsigned(payload[0]));
+        std::printf("SC_PEER_LEFT: Player ID=%u reason=%u\n", unsigned(payload[0]), unsigned(payload[1]));
         return true;
     case PacketType::SC_SNAPSHOT:
         if (!playerId || match.id || packet.header.matchId <= match.previous ||
@@ -182,7 +184,7 @@ int main(int argc, char* argv[]) {
         return 1;
     }
     address.sin_port = htons(9000);
-    if (connect(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
+    if (!SetNoDelay(socket) || connect(socket, reinterpret_cast<sockaddr*>(&address), sizeof(address)) == SOCKET_ERROR ||
         !SetNonblocking(socket)) {
         std::printf("Connection failed: %d\n", WSAGetLastError());
         closesocket(socket);
@@ -205,12 +207,28 @@ int main(int argc, char* argv[]) {
         bool rejected = false;
         bool running = session.Queue(PacketType::CS_HELLO, HelloPayload());
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        auto nextHeartbeat = std::chrono::steady_clock::now();
+        auto lastHeartbeat = std::chrono::steady_clock::now();
+        auto nextRecovery = std::chrono::steady_clock::now();
+        bool recoveryPending = false;
         while (running) {
+            const auto now = std::chrono::steady_clock::now();
+            if (playerId && now >= nextHeartbeat) {
+                if (!session.Queue(PacketType::CS_HEARTBEAT, {})) { exitCode = 1; break; }
+                nextHeartbeat = now + std::chrono::seconds(kHeartbeatIntervalSeconds);
+            }
+            if (match.started && now - lastHeartbeat >= std::chrono::seconds(kMatchTimeoutSeconds)) {
+                std::printf("Server heartbeat timeout.\n"); exitCode = 1; break;
+            }
+            if (recoveryPending && match.id && now >= nextRecovery) {
+                if (!session.Queue(PacketType::CS_RESYNC, ResyncPayload(match.players.tick), match.id)) { exitCode = 1; break; }
+                nextRecovery = now + std::chrono::seconds(1);
+            }
             std::vector<int> keys;
             if (StopRequested(&keys)) break;
             for (int key : keys) {
                 if (playerId && match.id && (key == 'q' || key == 'Q')) {
-                    if (!session.Queue(PacketType::CS_RESYNC, {}, match.id)) { exitCode = 1; running = false; break; }
+                    if (!session.Queue(PacketType::CS_RESYNC, ResyncPayload(match.players.tick), match.id)) { exitCode = 1; running = false; break; }
                     continue;
                 }
                 std::uint8_t selectKind = 0, selectValue = 0;
@@ -298,9 +316,23 @@ int main(int argc, char* argv[]) {
                 while (running) {
                     const auto extracted = session.received.TryExtract(packet);
                     if (extracted == ExtractResult::NeedMoreData) break;
+                    if (extracted == ExtractResult::PacketReady && packet.header.packetType == PacketType::SC_BOMB_STATE &&
+                        packet.header.matchId == match.id) {
+                        BombFrame frame;
+                        if (ReadBombState(packet.payload, frame) && HasSequenceGap(match.bombs.sequence, frame.sequence)) {
+                            recoveryPending = true;
+                            nextRecovery = std::chrono::steady_clock::now();
+                        }
+                    }
+                    const auto previousFullSequence = match.fullSequence;
                     if (extracted == ExtractResult::InvalidData || !Handle(packet, playerId, rejected, mapItems, match)) {
                         std::printf("Invalid server packet.\n"); exitCode = 1; running = false;
                     }
+                    if (packet.header.packetType == PacketType::SC_HEARTBEAT || packet.header.packetType == PacketType::SC_MATCH_START)
+                        lastHeartbeat = std::chrono::steady_clock::now();
+                    if ((packet.header.packetType == PacketType::SC_FULL_STATE && match.fullSequence > previousFullSequence) ||
+                        packet.header.packetType == PacketType::SC_MATCH_CANCEL)
+                        recoveryPending = false;
                     if (rejected) { exitCode = 2; running = false; }
                 }
             }

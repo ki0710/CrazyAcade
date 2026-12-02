@@ -1,178 +1,125 @@
-# NetworkTest packet connection
+﻿# NetworkTest 패킷 통신 안내
 
-## Match boundaries and shutdown
+이 문서는 빌드·실행 방법, 패킷 규약, 기능별 동작과 검증 이력을 정리합니다. 현재 프로토콜은 **20**입니다. 날짜와 이전 프로토콜 번호가 붙은 절은 도입 당시 기록이며, 현재 패킷 형식은 프로토콜 20 설명과 패킷 규약 표를 기준으로 합니다. 명령은 별도 안내가 없으면 `CrazyAcade` 디렉터리에서 실행합니다.
 
-Protocol 19 retains the match ID in every match frame. On cancellation the
-server clears the match world, timers and recovery throttle while retaining the
-connections, selected map and colors. A new match receives a new ID. Both
-clients ignore complete retired-match frames; the server ignores late input,
-loading, recovery and rematch requests. TCP bytes and queued partial frames
-must stay in FIFO order, so they are not truncated to clear a match.
+## 경기 중 무응답 감지와 복구 (프로토콜 20)
 
-Server shutdown requests stop for all receivers before joining them. Each
-client owns its socket until its receiver has exited; its Session closes the
-socket once. The GUI worker uses nonblocking I/O and bounded select waits,
-checks the atomic stop request, then is joined before connection state is
-destroyed. ReceiveQueueTests covers repeated stop with a full queue; the
-live RunRematch test covers delayed requests and current-match recovery.
+**Server.exe, Client.exe, CrazyArcade.exe를 같은 소스로 함께 다시 빌드해야 합니다.** 프로토콜 20은 이전 실행 파일과 호환되지 않습니다. 서버와 두 클라이언트는 연결 소켓에 `TCP_NODELAY`를 적용합니다. 작은 전송이 Nagle 알고리즘에 의해 대기하는 것을 줄이는 설정이며, 실제 네트워크 지연을 측정하거나 낮은 지연을 보장하는 기능은 아닙니다.
 
-## Online rematch (November 30, protocol 19)
+클라이언트는 접속 승인 후 2초마다 빈 `CS_HEARTBEAT`(22, matchId=0)를 보내고, 서버는 `SC_HEARTBEAT`(23)로 응답합니다. 경기 중 서버가 15초 동안 상태 신호를 받지 못하면 해당 플레이어의 연결을 종료합니다. 클라이언트도 15초 동안 응답을 받지 못하면 연결을 종료합니다. 이동 입력이 없는 정상 플레이는 무응답으로 판단하지 않습니다. 로딩에는 별도의 10초 제한이 적용되며, 상대가 이탈하면 남은 플레이어는 로비로 돌아갑니다.
 
-After the result appears, each player presses R to vote. The result screen
-shows the server's P1 and P2 votes. With one vote, both clients stay on the
-result screen. With two votes, the server returns both clients to the lobby
-on the existing connections. Slots, host, colors and map selection stay in
-place. Players can change their selections in the lobby, then press R to
-Ready again. The regular loading handshake starts a fresh match ID.
+`SC_PEER_LEFT`에는 플레이어 ID와 이탈 사유가 들어갑니다. 사유는 1=정상 연결 종료, 2=전송 오류, 3=상태 신호 시간 초과, 4=프로토콜 오류입니다. `SC_MATCH_CANCEL`은 상대 이탈, 로딩 시간 초과, 준비 취소, 합의된 재경기를 구분합니다. 게임 창 제목에는 해당 사유와 정상 경기의 결과·맵별 종료 조건이 표시됩니다.
 
-`CS_REMATCH` uses the finished match ID and an empty payload. The server
-accepts one vote per player and sends `SC_REMATCH_STATE` to both clients after
-each new vote. `SC_MATCH_CANCEL` reason 4 closes the previous match for a
-normal rematch. The following `SC_ROOM_STATE` reports both slots as unready.
-The server checks both live slots after processing departures. An opponent
-who disconnects still triggers the existing peer-left message, and any votes
-from that match are cleared.
+`CS_RESYNC`에는 마지막으로 적용한 플레이어 틱을 4바이트 빅엔디언 정수로 담습니다. 클라이언트가 서버보다 앞선 틱을 보고해도 서버는 전체 확정 상태를 반환하고 이상 상황을 로그에 남깁니다. 폭탄 상태의 순번 누락을 감지하면 즉시 복구를 요청하며, 적용 가능한 전체 상태를 받을 때까지 1초마다 재시도합니다. 서버는 연결당 초당 한 번의 전체 상태 요청만 처리합니다. F5 수동 복구와 GUI의 3초 주기 복구도 유지됩니다.
 
-Retiring the round clears movement, Bombs, Bomb occupancy, input and effect
-state. The existing start-cell and snapshot flow restores default abilities
-and empty pickup counters. Returning to the lobby also clears the retired
-board, Forest totals, Ice hearts/result, and City clock, train and drops.
-The selected map remains in the room; the server generates its new board
-when both players Ready again. F5 on the result screen keeps accepted votes.
-The lobby, game UI and result bitmaps stay loaded across rounds and are
-released by the client resource manager when the window closes.
-Either `SC_MATCH_END` or a finished `SC_FULL_STATE` can open the same result
-screen and retire any pending City hit effect.
+순번 누락 감지만으로 맵이나 렌더러의 모든 논리적 차이를 발견할 수는 없습니다. 지속 상태는 주기적 스냅샷으로 복구합니다. 플레이어 상태는 변경이 없으면 전송하지 않으므로 플레이어 틱의 간격만으로 누락을 판단하지 않습니다.
 
-Run the live same-connection regression after `build.cmd`.
+`CrazyAcade` 디렉터리에서 `NetworkTest/Common/build.cmd`를 실행합니다. 서버 결과물은 `NetworkTest/Common/build/Server.exe`, GUI Debug x64 결과물은 `Output/bin_debug/CrazyArcade.exe`입니다. 실제 지연과 네트워크 손실 상황의 시간 초과 동작은 두 PC에서 확인해야 합니다.
+
+빌드 후 실제 TCP 상태 신호·시간 초과 테스트를 실행합니다. 9000번 포트가 비어 있어야 합니다.
+
+```powershell
+Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs,NetworkTest/Common/LivenessIntegrationTests.cs
+[NetworkIntegrationTests]::RunLiveness((Join-Path (Get-Location) 'NetworkTest/Common/build'))
+```
+
+## 경기 경계와 종료 처리
+
+프로토콜 19부터 모든 경기 패킷에 경기 ID를 유지합니다. 취소 시 서버는 연결·선택한 맵·색상을 유지하면서 경기 월드, 타이머, 복구 요청 제한을 초기화합니다. 새 경기에는 새 ID를 부여합니다. 두 클라이언트는 종료된 경기의 완성된 패킷을 무시하고, 서버는 늦게 도착한 입력·로딩 완료·복구·재경기 요청을 무시합니다. TCP 바이트와 일부만 송수신한 프레임은 FIFO 순서를 지켜야 하므로 경기 초기화를 이유로 중간 바이트를 잘라내지 않습니다.
+
+서버 종료 시 모든 수신 스레드에 먼저 중지를 요청한 다음 합류를 기다립니다. 각 클라이언트는 수신 스레드가 끝날 때까지 소켓을 소유하며, `Session`이 소켓을 한 번만 닫습니다. GUI 작업 스레드는 논블로킹 I/O와 제한된 `select` 대기를 사용하고 원자적 중지 요청을 확인합니다. 연결 상태를 해제하기 전에 작업 스레드의 종료를 기다립니다. `ReceiveQueueTests`는 큐가 가득 찬 상태에서 반복 중지를, 실제 TCP `RunRematch`는 지연 요청과 현재 경기 복구를 검증합니다.
+
+## 온라인 재경기 (11월 30일, 프로토콜 19 도입)
+
+결과 화면에서 각 플레이어가 R을 눌러 재경기에 동의합니다. 화면에는 서버가 확정한 P1·P2의 동의 상태가 표시됩니다. 한 명만 동의하면 두 클라이언트 모두 결과 화면에 머물고, 두 명이 동의하면 기존 연결로 로비에 돌아갑니다. 슬롯·호스트·색상·맵 선택은 유지됩니다. 로비에서 선택을 바꾼 뒤 다시 R을 눌러 준비하면 일반 로딩 절차를 거쳐 새 경기 ID로 시작합니다.
+
+`CS_REMATCH`는 종료된 경기 ID와 빈 페이로드를 사용합니다. 서버는 플레이어별로 한 번의 동의를 받아 새 동의마다 `SC_REMATCH_STATE`를 두 클라이언트에 보냅니다. `SC_MATCH_CANCEL` 사유 4는 정상 재경기를 위해 이전 경기를 종료합니다. 뒤따르는 `SC_ROOM_STATE`는 두 슬롯 모두 준비되지 않은 상태를 알립니다. 서버는 이탈을 처리한 뒤 두 슬롯이 살아 있는지 확인합니다. 상대가 연결을 끊으면 기존 상대 이탈 알림을 보내고 해당 경기의 동의 상태를 초기화합니다.
+
+라운드 종료 정리에서는 이동·폭탄·폭탄 점유·입력·효과 상태를 초기화합니다. 기존 시작 위치와 스냅샷 흐름으로 기본 능력치와 아이템 획득 수를 복원합니다. 로비 복귀 시 이전 보드, Forest 집계, Ice 하트·결과, City 시간·기차·낙하 아이템도 초기화합니다. 선택한 맵은 유지하며 두 플레이어가 다시 준비하면 서버가 새 보드를 만듭니다. 결과 화면에서 F5를 눌러도 확정된 재경기 동의는 유지됩니다.
+
+로비·게임 UI·결과 비트맵은 라운드 사이에도 유지하며 창을 닫을 때 리소스 관리자가 해제합니다. `SC_MATCH_END`와 종료 상태의 `SC_FULL_STATE`는 같은 결과 화면을 열고 대기 중인 City 피격 효과를 정리합니다.
+
+`build.cmd` 실행 후 같은 연결에서의 재경기 회귀 테스트를 실행합니다.
 
 ```powershell
 Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs
 [NetworkIntegrationTests]::RunRematch((Join-Path (Get-Location) 'NetworkTest/Common/build'))
 ```
 
-### Project Progress Report notes
+### 프로젝트 진행 보고서 참고
 
-- **Plan (6-4, 8-1, 8-2).** November 30 covers Player and Bomb reset for
-  rematches. The November 27 joint test added R-key voting and vote display.
-- **Implementation.** Reused the existing round cleanup, lobby, Ready and
-  snapshot flows. The November 29 recovery format is unchanged. The same
-  result screen now handles a normal finish and a finish learned by recovery.
-- **Reason and benefit.** Separate match-scoped votes let both clients agree
-  before a fresh round starts on the same connections. The usual loading
-  handshake supplies authoritative starting positions, abilities and Bomb state.
-- **Compatibility and follow-up.** Build the server and both clients for
-  protocol 19. December 1 retains repeated map, objective and resource
-  verification. December 4 retains the broader stale-packet and thread
-  shutdown work.
+- **계획(6-4, 8-1, 8-2):** 11월 30일 작업은 재경기용 Player·Bomb 초기화입니다. 11월 27일 공동 테스트에서 R키 동의와 상태 표시가 추가되었습니다.
+- **구현:** 기존 라운드 정리·로비·준비·스냅샷 흐름을 재사용했습니다. 당시에는 11월 29일 복구 형식을 변경하지 않았으며 정상 종료와 복구로 확인한 종료를 같은 결과 화면에서 처리했습니다.
+- **이유와 효과:** 경기별 동의 상태를 분리해 기존 연결에서 양쪽 합의 후 새 경기를 시작합니다. 일반 로딩 절차로 서버가 확정한 시작 위치·능력치·폭탄 상태를 받습니다.
+- **호환성과 후속 작업:** 도입 당시 서버와 두 클라이언트를 프로토콜 19로 함께 빌드했습니다. 12월 1일에는 맵·목표·리소스 반복 검증, 12월 4일에는 오래된 패킷과 스레드 종료 전반의 검증을 계획했습니다.
 
-## Full-state recovery (November 29, protocol 18)
+## 전체 상태 복구 (11월 29일, 프로토콜 18 도입)
 
-Build the server, console client and game from this same revision using
-protocol 19. Protocol 18 introduced the recovery packets that protocol 19
-retains. City hit kind 7 is inside SC_EVENT, whereas
-CS_RESYNC and SC_FULL_STATE are packet types 18 and 19.
+서버·콘솔 클라이언트·게임은 같은 소스와 프로토콜로 빌드합니다. 복구 패킷은 프로토콜 18에서 도입되어 19에도 유지되었습니다. City 피격 종류 7은 `SC_EVENT` 내부 값이고, `CS_RESYNC`와 `SC_FULL_STATE`의 패킷 번호는 각각 18과 19입니다.
 
-The GUI requests CS_RESYNC (18, empty payload, current matchId) every three
-seconds during or after a match; F5 requests it immediately. The console client
-can request it with Q. The main server loop accepts at most one request per
-connection per second and ignores requests for an older match. It sends one
-SC_FULL_STATE (19) to the requester without interrupting normal Broadcast.
-The frame contains a big-endian uint32 recovery sequence, uint8 finished flag,
-six big-endian uint32 pickup counts (P1 then P2, three item types each), a
-big-endian uint16 map snapshot length, the existing map snapshot, the existing
-18-byte player frame, and the existing variable-length Bomb frame. The header
-contains matchId. The map snapshot includes obstacles, items, abilities and
-the Forest, City or Ice state. The two active slots are known from the room
-state. The elapsed match clock itself and transient hit animations are not
-server state in this branch; City remaining time, train and falling items are
-included. Recovery does not rejoin a disconnected player into a match: the
-existing policy cancels the match and returns the survivor to the lobby.
+GUI는 경기 중과 결과 화면에서 3초마다 `CS_RESYNC`를 요청하며 F5로 즉시 요청할 수 있습니다. 콘솔 클라이언트는 Q로 요청합니다. 도입 당시 요청 페이로드는 비어 있었으나, **현재 프로토콜 20은 마지막 적용 틱 4바이트를 사용합니다.** 서버 메인 루프는 연결당 초당 한 번만 처리하고 이전 경기 요청은 무시합니다. 일반 브로드캐스트를 중단하지 않고 요청자에게 `SC_FULL_STATE` 하나를 보냅니다.
 
-Decode validates the entire replacement before applying it. The client ignores
-older matches, repeated recovery sequences and snapshots older than its latest
-player tick or Bomb sequence. Map and Bomb lists replace the client view, so
-absent items and Bombs are removed. The server's existing TCP FIFO output queue
-orders snapshots with incremental events; no cross-connection packet reordering
-is assumed. The receive threads continue to enqueue packets, while only the
-server loop reads and changes game state. Full recovery is not an online rematch.
+전체 상태 페이로드의 순서는 다음과 같습니다. 여러 바이트의 정수는 모두 빅엔디언입니다.
 
-After build.cmd, run the additional live loopback test in PowerShell. It checks
-concurrent recovery, delayed reads, a City Bomb hit and the recovered City state:
+1. 복구 순번 `uint32`
+2. 종료 여부 `uint8`
+3. 아이템 획득 수 6개 `uint32` — P1, P2 순서로 각 3종
+4. 맵 스냅샷 길이 `uint16`
+5. 기존 맵 스냅샷
+6. 기존 18바이트 플레이어 상태
+7. 기존 가변 길이 폭탄 상태
+
+헤더에는 `matchId`가 들어갑니다. 맵 스냅샷은 장애물·아이템·능력치와 Forest·City·Ice 상태를 포함합니다. 활성 슬롯 둘은 방 상태에서 확인합니다. 경기 전체 경과 시계 자체와 일시적 피격 애니메이션은 이 복구 상태에 포함되지 않지만, City 남은 시간·기차·낙하 아이템은 포함됩니다. 복구는 연결이 끊어진 플레이어의 경기 중 재입장을 지원하지 않습니다. 상대 이탈 시 경기를 취소하고 남은 플레이어를 로비로 돌려보내는 정책을 사용합니다.
+
+클라이언트는 전체 교체 상태를 검증한 뒤 적용합니다. 이전 경기, 중복 복구 순번, 최신 플레이어 틱이나 폭탄 순번보다 오래된 스냅샷은 무시합니다. 맵과 폭탄 목록을 교체하므로 새 목록에 없는 아이템·폭탄은 제거됩니다. 서버의 TCP FIFO 출력 큐가 스냅샷과 증분 이벤트의 순서를 보장하며 연결 사이의 패킷 재정렬을 가정하지 않습니다. 수신 스레드는 패킷을 큐에 넣고 게임 상태를 읽고 수정하는 작업은 서버 루프만 수행합니다. 전체 복구와 온라인 재경기는 별도 기능입니다.
+
+`build.cmd` 실행 후 PowerShell에서 실제 루프백 테스트를 실행합니다. 동시 복구·지연 읽기·City 폭탄 피격·복구된 City 상태를 검증합니다.
 
 ```powershell
 Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs
 [NetworkIntegrationTests]::RunRecovery((Join-Path (Get-Location) 'NetworkTest/Common/build'))
 ```
 
-For a manual GUI check, build Debug x64 and run from the repository root:
+GUI를 수동 확인하려면 Debug x64로 빌드하고 `CrazyAcade` 디렉터리에서 실행합니다.
 
 ```powershell
 & .\NetworkTest\Common\build\Server.exe
-# In another terminal, from the same repository root:
+# 다른 터미널에서도 같은 디렉터리에서 실행합니다.
 $gui = Join-Path (Get-Location) 'Output\bin_debug'
 1..2 | ForEach-Object { Start-Process (Join-Path $gui 'CrazyArcade.exe') -WorkingDirectory $gui -ArgumentList '--online','127.0.0.1' }
 ```
 
-Choose a stage with 1/2/3 in the host window, use A/D for color, and
-press R in both windows. Move with WASD and place Bombs with Space. Compare
-positions, obstacles, exposed/collected items, Bombs and theme state on both
-screens before and after pressing F5 on each window; repeat after waiting for
-automatic recovery. In City, check that a train or Bomb hit still blinks the
-victim and updates the displayed time across a recovery. Close one window during play and check that the survivor
-returns to the lobby. Relaunch the closed window, ready both and confirm a new
-match starts; this tests lobby reconnection, not mid-match rejoining. Stop the
-server with Enter. Visual behavior and two-PC latency require human observation.
+호스트 창에서 1/2/3으로 맵을 선택하고 A/D로 색상을 바꾼 뒤 두 창 모두 R을 누릅니다. WASD로 이동하고 Space로 폭탄을 놓습니다. 각 창에서 F5를 누르기 전후의 위치·장애물·노출/획득 아이템·폭탄·맵별 상태를 비교하고 자동 복구 후에도 반복합니다. City에서는 복구 전후에 기차·폭탄에 맞은 플레이어가 깜박이고 표시 시간이 갱신되는지 확인합니다.
 
-The Winsock test programs use the shared framing and I/O utilities
-(port 9000, client 127.0.0.1). The test server generates one forest map with
-the game's board initializer and sends its state when both clients are ready.
+경기 중 한 창을 닫으면 상대 창이 로비로 돌아가는지 확인합니다. 닫은 클라이언트를 다시 실행해 둘 다 준비하면 새 경기가 시작되어야 합니다. 이는 로비 재접속 확인이며 경기 중 재입장은 아닙니다. Enter로 서버를 종료합니다. 화면 동작과 두 PC의 지연은 사람이 관찰해야 합니다.
 
-## Build and run
+Winsock 테스트 프로그램은 공통 프레이밍·I/O 유틸리티를 사용합니다. 포트는 9000, 기본 클라이언트 주소는 127.0.0.1입니다. 테스트 서버는 게임의 보드 초기화 함수를 사용해 Forest 맵을 만들고 두 플레이어가 준비하면 상태를 보냅니다.
 
-Open **x64 Native Tools Command Prompt for VS 2022** at the repository root:
+## 빌드와 실행
+
+`CrazyAcade` 디렉터리에서 **x64 Native Tools Command Prompt for VS 2022**를 열고 실행합니다.
 
 ```bat
 NetworkTest\Common\build.cmd
 ```
 
-The script builds the server, client, and standalone unit tests with MSVC
-`/EHsc /W4 /std:c++14`, links `Ws2_32.lib`, and runs the unit tests. Output is
-in `NetworkTest\Common\build\` (ignored executable/object files).
-The server and client each compile their own entry point together with
-`Packet.cpp`, `SocketUtils.cpp`, and `MapItemSync.cpp`. The server also compiles
-`CrazyArcade/Board.cpp` for map generation. Do not add `PacketTests.cpp` to either
-application: that test includes the socket implementation with scripted I/O.
-The build does not change the CrazyArcade Visual Studio solution.
+스크립트는 MSVC `/EHsc /W4 /std:c++14`로 서버·클라이언트·독립 단위 테스트를 빌드하고 `Ws2_32.lib`를 링크한 다음 단위 테스트를 실행합니다. 결과물은 `NetworkTest\Common\build\`에 생성됩니다. 실행 파일과 오브젝트 파일은 버전 관리 제외 대상입니다.
 
-## Broadcast stability tests (November 23)
+서버와 클라이언트는 각각의 진입점에 `Packet.cpp`, `SocketUtils.cpp`, `MapItemSync.cpp`를 함께 컴파일합니다. 서버는 맵 생성용 `CrazyArcade/Board.cpp`도 컴파일합니다. `PacketTests.cpp`는 스크립트 기반 I/O로 소켓 구현을 포함하는 테스트이므로 두 애플리케이션에 추가하지 않습니다. 이 빌드는 CrazyArcade Visual Studio 솔루션을 변경하지 않습니다.
 
-`build.cmd` also builds and runs `BroadcastTests.exe`. Like the receive-queue
-tests, it includes the actual server with its entry point renamed. Only `send`
-and its error lookup in the actual `SocketUtils.cpp` are substituted. Do not
-link that source a second time or add this test to an application target.
+## 브로드캐스트 안정성 테스트 (11월 23일)
 
-The deterministic checks cover both recipients' exact FIFO wire bytes across
-multiple queued packets, independent short sends and repeated WSAEWOULDBLOCK
-resumption (including a packet boundary), and no resend after the queue drains.
-They fill the real 64-packet Session queue in each slot order, verify only the
-overflowed recipient is marked dead, and verify slot removal, departure
-notifications and continued broadcasts to the survivor. Reset and zero-return
-send failures are forced after a partial frame. Queued receive EOF between
-broadcast and flush checks match cancellation/notification ordering; closing
-connections are excluded. A full 256-event receive queue with a blocked producer
-must leave Broadcast and Flush operational and preserve all input events.
-A 30-second watchdog bounds deadlock regressions.
+`build.cmd`는 `BroadcastTests.exe`도 빌드하고 실행합니다. 수신 큐 테스트와 마찬가지로 진입점 이름을 바꾼 실제 서버 구현을 포함합니다. 실제 `SocketUtils.cpp`의 `send`와 오류 조회만 대체합니다. 해당 소스를 중복 링크하거나 이 테스트를 애플리케이션 대상에 추가하지 않습니다.
 
-The test sockets are owned real Winsock handles without receive threads;
-network outcomes are scripted, not evidence of OS TCP buffer saturation or
-two-PC timing. Existing IntegrationTests and BombIntegrationTests provide live
-TCP coverage. No protocol, gameplay rule, queue limit or production code changes
-are made for these tests.
+결정적 테스트는 여러 패킷에 걸친 두 수신자의 정확한 FIFO 바이트, 독립적인 짧은 전송, 패킷 경계를 포함한 반복 `WSAEWOULDBLOCK` 이후 재개, 큐 소진 후 재전송 방지를 확인합니다. 두 슬롯 순서 각각에서 실제 64패킷 `Session` 큐를 채워 넘친 수신자만 종료되는지 확인하고, 슬롯 해제·이탈 알림·남은 수신자에 대한 브로드캐스트 지속을 검증합니다.
 
-## Live TCP Broadcast tests (November 23)
+프레임 일부 전송 뒤 연결 리셋과 전송 결과 0을 강제로 발생시킵니다. 브로드캐스트와 전송 큐 비우기 사이에 수신 EOF를 넣어 경기 취소·알림 순서를 확인하고, 종료 중인 연결은 제외합니다. 256개 수신 이벤트 큐가 가득 차 생산자가 대기해도 `Broadcast`와 `Flush`가 동작하고 모든 입력 이벤트가 보존되어야 합니다. 교착 상태 회귀는 30초 감시 타이머로 제한합니다.
 
-After `build.cmd`, run in a fresh PowerShell process with port 9000 free:
+테스트는 수신 스레드가 없는 실제 Winsock 소켓 핸들을 소유하지만 네트워크 결과는 스크립트로 지정합니다. 따라서 OS TCP 버퍼 포화나 두 PC 간 지연을 증명하지는 않습니다. 실제 TCP 검증은 `IntegrationTests`와 `BombIntegrationTests`가 담당합니다. 이 테스트를 추가한 당시에는 프로토콜·게임 규칙·큐 한도·운영 코드를 변경하지 않았습니다.
+
+## 실제 TCP 브로드캐스트 테스트 (11월 23일)
+
+`build.cmd` 실행 후 9000번 포트가 비어 있는 상태에서 새 PowerShell 프로세스로 실행합니다.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -180,49 +127,25 @@ Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/Broadca
 [NetworkIntegrationTests]::RunBroadcast((Join-Path (Get-Location) 'NetworkTest/Common/build'), 3)
 ```
 
-The partial test class reuses IntegrationTests' existing process lifecycle,
-connection, framing, ready/loading and initial Player/Bomb comparison helpers.
-`IntegrationTests.cs` can still be compiled and run alone as before. Each repeat
-starts its own production Server.exe and two loopback TCP clients, alternating
-the slow/disconnected slot (use at least two repeats to cover both slots).
-Each socket has read/write timeouts; movement, delayed drain and departure
-receive phases each have one seven-second deadline. Process waits and cleanup
-reuse the existing bounded harness. Repetitions are limited to 1..20.
+부분 테스트 클래스는 `IntegrationTests`의 프로세스 수명·연결·프레이밍·준비/로딩·초기 Player/Bomb 비교 도우미를 재사용합니다. `IntegrationTests.cs`는 기존처럼 단독 컴파일·실행할 수 있습니다. 매 반복마다 실제 `Server.exe`와 두 루프백 TCP 클라이언트를 새로 시작하고 느린/끊어지는 슬롯을 번갈아 사용합니다. 두 슬롯을 모두 확인하려면 최소 2회 반복합니다. 반복 횟수는 1~20입니다.
 
-One client does not read during P1's traversal of the existing unobstructed City
-lane. The other must receive multiple increasing-tick Player updates and reach
-the edge before the slow reader resumes. The delayed reader then reads at most
-three bytes at a time, with a delay once per complete packet, and compares every
-recorded header identity and payload in FIFO order. A second movement starts,
-then the slow connection is closed abortively with zero linger. The survivor
-must receive cancellation, departure and lobby updates, keep the same socket,
-and communicate with a replacement connection through a new match and movement.
+소켓마다 읽기·쓰기 시간 제한이 있으며 이동, 지연 읽기, 이탈 수신 단계에는 각각 7초 제한을 둡니다. 프로세스 대기와 정리는 기존의 제한 시간 있는 테스트 도구를 재사용합니다.
 
-This validates delayed application reads and an actual TCP reset during an
-active Broadcast stream, not a client-process kill or an exact overlap with a
-server send syscall. The 4096-byte requested receive buffer and small reads do
-not prove OS buffer saturation, TCP segmentation, server partial sends or
-WSAEWOULDBLOCK. Those send outcomes remain deterministically covered by
-BroadcastTests; this live suite does not instrument or assert their occurrence.
-Bomb/Ice result checks remain in the existing BombIntegrationTests suite rather
-than being duplicated here. Production protocol and gameplay are unchanged.
+P1이 City의 장애물 없는 경로를 이동하는 동안 한 클라이언트는 읽지 않습니다. 다른 클라이언트는 틱이 증가하는 플레이어 갱신을 여러 번 받아야 하며 느린 클라이언트가 다시 읽기 전에 경로 끝에 도달해야 합니다. 느린 쪽은 한 번에 최대 3바이트씩 읽고 완성된 패킷마다 지연을 둔 뒤 모든 기록의 헤더 식별자와 페이로드를 FIFO 순서로 비교합니다.
 
-## Final game-state verification (November 23)
+두 번째 이동 중 느린 연결을 linger 0으로 강제 종료합니다. 남은 클라이언트는 취소·상대 이탈·로비 갱신을 받아야 하며, 같은 소켓을 유지한 채 새 연결과 새 경기를 시작하고 이동해야 합니다.
 
-Existing movement tests cover both players; BombIntegrationTests.Run covers P2
-winning and a same-tick draw. It now applies each recipient's packets to a
-separate test receiver world (tile obstacles/items, both player positions,
-Bomb IDs/occupancy, hearts and final result). Each reconstructed world is
-compared after every applied packet, in addition to the existing wire checks.
-Player bodies excluding tick, Bomb bodies excluding tick/sequence, and Ice
-state bodies must change between successive broadcasts of the same type.
-SC_MATCH_END is intentionally allowed to repeat final SC_STATE contents once.
-The initial loading Ice state and initial gameplay packets retain their contract.
+이 테스트는 애플리케이션의 지연 읽기와 활성 브로드캐스트 중 실제 TCP 리셋을 검증합니다. 클라이언트 프로세스 강제 종료나 서버 `send` 호출과 정확히 겹치는 상황을 검증하는 것은 아닙니다. 요청한 4096바이트 수신 버퍼와 작은 읽기만으로 OS 버퍼 포화·TCP 분할·서버 부분 전송·`WSAEWOULDBLOCK` 발생을 증명할 수는 없습니다. 해당 전송 결과는 `BroadcastTests`에서 결정적으로 검증하며 이 실제 TCP 테스트는 발생 여부를 계측하거나 단언하지 않습니다.
 
-The new final-state scenario reuses the same Pair and adds the missing P1-win /
-P2-loss direction through three actual P2 self-hits, cleanup, unchanged NONE
-inputs and bounded quiet observations. Existing BombIntegrationTests.cs still
-compiles alone. To run the additional scenario in a fresh PowerShell process:
+폭탄·Ice 결과 검증은 기존 `BombIntegrationTests`에 유지해 중복하지 않습니다. 이 테스트를 추가한 당시 운영 프로토콜과 게임 동작은 변경하지 않았습니다.
+
+## 최종 게임 상태 검증 (11월 23일)
+
+기존 이동 테스트는 두 플레이어를 모두 다루며, `BombIntegrationTests.Run`은 P2 승리와 같은 틱의 무승부를 검증합니다. 각 수신자의 패킷을 별도 테스트 월드에 적용해 타일 장애물·아이템·두 플레이어 위치·폭탄 ID와 점유·하트·최종 결과를 재구성합니다. 전송 바이트 검증과 함께 패킷을 적용할 때마다 두 월드를 비교합니다.
+
+동일 종류의 연속 브로드캐스트에서는 틱을 제외한 Player 본문, 틱·순번을 제외한 Bomb 본문, Ice 상태 본문이 실제로 달라야 합니다. `SC_MATCH_END`가 최종 `SC_STATE` 내용을 한 번 반복하는 것은 허용합니다. 초기 로딩 Ice 상태와 초기 게임 패킷의 규약은 유지합니다.
+
+추가 최종 상태 시나리오는 기존 `Pair`를 재사용해 P2의 실제 자가 피격 3회로 빠져 있던 P1 승리/P2 패배 방향을 확인합니다. 정리 동작·변경 없는 NONE 입력·제한된 시간 동안의 추가 패킷 관찰도 포함합니다. `BombIntegrationTests.cs`는 여전히 단독 컴파일할 수 있습니다. 새 PowerShell 프로세스에서 실행합니다.
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -232,23 +155,17 @@ $buildPath = Join-Path (Get-Location) 'NetworkTest/Common/build'
 [BombIntegrationTests]::RunFinalState($buildPath)
 ```
 
-RunBroadcast also checks both players' initial positions/progress in match 2,
-an empty initial Bomb list, and old-match movement/placement inputs with maximum
-sequences producing no new-match updates before fresh sequence-1 gameplay.
-These receivers are test models, not the GUI renderer or its production decoder.
-Quiet checks are bounded observations, not proof of no duplicates indefinitely.
-Live socket/read/write and phase deadlines reuse the existing harness; no
-production rules or existing assertions are relaxed.
+`RunBroadcast`는 두 번째 경기의 두 플레이어 초기 위치·진행, 빈 초기 폭탄 목록도 확인합니다. 최대 순번을 사용한 이전 경기 이동·설치 입력이 새 경기를 갱신하지 않는지 확인한 뒤 새 순번 1의 정상 입력을 적용합니다. 수신자는 테스트 모델이며 GUI 렌더러나 실제 디코더 자체는 아닙니다. 제한 시간 동안 패킷이 없었다는 관찰이 영구적인 중복 부재를 증명하지는 않습니다. 기존 소켓·읽기·쓰기·단계별 제한 시간을 재사용하며 운영 규칙이나 기존 검증 조건을 완화하지 않습니다.
 
-### Manual GUI check (not automated visual verification)
+### GUI 수동 확인 (화면 자동 검증 아님)
 
-From the repository root, keep a PowerShell terminal running the server:
+`CrazyAcade` 디렉터리에서 서버를 실행한 PowerShell 터미널을 유지합니다.
 
 ```powershell
 & .\NetworkTest\Common\build\Server.exe
 ```
 
-In another PowerShell terminal at the repository root, start two game windows:
+다른 PowerShell 터미널에서도 같은 디렉터리에서 게임 창 두 개를 실행합니다.
 
 ```powershell
 $guiDirectory = Join-Path (Get-Location) 'Output\bin_debug'
@@ -257,707 +174,364 @@ $guiDirectory = Join-Path (Get-Location) 'Output\bin_debug'
 }
 ```
 
-The working directory preserves the game's relative sound paths. Window titles
-identify P1/P2. The host selects 3 for Ice (recommended for damage/results),
-1 for Forest or 2 for City. A/D selects each player's color; R readies
-each window, C cancels before start. GUI snapshot loading sends CS_LOADED
-automatically. Both online players use WASD and Space in their focused window;
-key release or focus loss sends NONE. With one keyboard, switch focus between
-windows to test each player; this is not simultaneous two-PC input testing.
+작업 디렉터리는 게임의 상대 사운드 경로를 유지합니다. 창 제목으로 P1/P2를 확인합니다. 호스트는 1=Forest, 2=City, 3=Ice를 선택합니다. 피해·결과 확인에는 Ice를 권장합니다. A/D로 자신의 색상을 선택하고 R로 준비하며 시작 전 C로 취소합니다. GUI는 스냅샷을 적용한 뒤 `CS_LOADED`를 자동으로 보냅니다.
 
-Compare both views for identical positions, obstacles/items, Bomb placement,
-explosion/removal, Ice hearts and result. A stationary Ice player can self-hit
-three times to confirm the other player wins; use a fresh session for the other
-direction. For a draw, move both into the same blast area for their final heart.
-During an unfinished match close one window: the survivor should return to
-lobby. Relaunch the closed client, ready both, and check fresh positions, no
-old Bombs and normal movement. After a completed result, press R in both
-windows to return to the lobby and Ready again. Stop the
-server with Enter after closing game windows. City combat is outside this
-verification; GUI rendering, sound, focus behavior and perceived timing still
-require observation by a person.
+두 온라인 플레이어는 각자 포커스가 있는 창에서 WASD·Space를 사용합니다. 키를 놓거나 포커스를 잃으면 NONE을 보냅니다. 키보드 하나로 확인할 때는 창 포커스를 번갈아 바꿉니다. 이는 두 PC의 동시 입력 테스트를 대신하지 않습니다.
 
-## Receive queue synchronization tests (November 22)
+두 화면의 위치·장애물·아이템·폭탄 설치/폭발/제거·Ice 하트·결과가 같은지 비교합니다. Ice에서 움직이지 않고 3회 자가 피격해 상대 승리를 확인하고 반대 방향은 새 세션에서 확인합니다. 무승부는 두 플레이어의 마지막 하트가 같은 폭발 범위에서 소진되도록 합니다.
 
-`build.cmd` also builds and runs `ReceiveQueueTests.exe`. This standalone target
-includes the actual server implementation with its entry point renamed, so it
-tests `ReceiveQueue` and `Client::Receive` without copying them or adding test
-hooks to production. Never add this test source to the server or GUI targets.
+경기가 끝나기 전에 한 창을 닫으면 상대는 로비로 돌아가야 합니다. 닫은 클라이언트를 다시 실행하고 둘 다 준비해 새 위치·빈 폭탄 목록·정상 이동을 확인합니다. 결과 화면에서는 두 창 모두 R로 동의해 로비로 돌아간 뒤 다시 준비합니다. 게임 창을 닫고 Enter로 서버를 종료합니다. 이 확인 범위에는 City 전투를 포함하지 않으며 GUI 렌더링·소리·포커스 동작·체감 시간은 사람이 관찰해야 합니다.
 
-The added checks cover:
+## 수신 큐 동기화 테스트 (11월 22일)
 
-- Critical-section exception unwinding and noncopyable/nonmovable ownership.
-- Four producers and one consumer exchanging 8192 events, checking exact payloads,
-  counts, capacity and FIFO order within each connection. Cross-connection order
-  is intentionally unspecified.
-- A full 256-event queue blocking a producer, allowing the consumer to drain it,
-  resuming exactly once, and canceling a waiting push without changing queued data.
-- Two barrier-released TCP senders and the real per-client receive threads,
-  verifying 2048 movement/placement input payloads and one EOF per connection.
-- Eight full-queue shutdown cycles with two live receivers, joining the threads
-  before queue/critical-section destruction. A 45-second watchdog bounds deadlocks.
+`build.cmd`는 `ReceiveQueueTests.exe`도 빌드하고 실행합니다. 이 독립 대상은 진입점 이름을 바꾼 실제 서버 구현을 포함해 `ReceiveQueue`와 `Client::Receive`를 검사합니다. 구현 복사나 운영 코드의 테스트 전용 훅을 사용하지 않습니다. 이 테스트 소스를 서버나 GUI 대상에 추가하지 않습니다.
 
-The loopback tests use ephemeral ports. They validate transport and queue behavior;
-they do not apply gameplay or establish multi-PC latency. Existing
-`IntegrationTests.Run` continues to check stale/duplicate sequences, movement,
-disconnect/reconnect and server shutdown. Existing `BombIntegrationTests.Run`
-checks placement consumption, replay rejection, damage and match results.
-Its `Bomb TCP checks passed` number counts runtime `Check` calls, not fixed test
-cases. Randomized map retries/route lengths, timed state updates and TCP read
-chunking change that total; success requires both scenario PASS messages and
-normal completion, not a particular count. The deterministic BombTests total
-is reported separately.
-Run both live suites using the commands below after the build. No production
-queue size, protocol, game rule or existing test assertion is changed.
+검증 항목은 다음과 같습니다.
 
-In separate terminals, start the server once, then two clients:
+- 크리티컬 섹션의 예외 발생 시 잠금 해제와 복사·이동 불가 소유권
+- 생산자 4개와 소비자 1개가 교환하는 이벤트 8192개의 정확한 페이로드·개수·용량·연결별 FIFO 순서. 연결 사이의 순서는 정하지 않습니다.
+- 256개 큐가 가득 차면 생산자가 대기하고, 소비자가 비우면 정확히 한 번 재개하는 동작. 대기 중 취소해도 기존 큐 데이터는 바뀌지 않아야 합니다.
+- 장벽에서 동시에 출발한 TCP 송신자 둘과 실제 클라이언트별 수신 스레드가 처리하는 이동/설치 입력 2048개와 연결별 EOF 하나
+- 실제 수신 스레드 둘과 가득 찬 큐를 사용한 종료 8회 반복. 큐·크리티컬 섹션 파괴 전에 스레드를 합류시킵니다. 교착 상태는 45초 감시 타이머로 제한합니다.
+
+루프백 테스트는 임시 포트를 사용합니다. 전송과 큐 동작을 검증하며 게임 동작이나 여러 PC의 지연을 입증하지는 않습니다. 기존 `IntegrationTests.Run`은 오래된/중복 순번·이동·이탈/재접속·서버 종료를 확인합니다. `BombIntegrationTests.Run`은 설치 요청 소비·재전송 거부·피해·경기 결과를 확인합니다.
+
+`Bomb TCP checks passed`의 숫자는 고정된 사례 수가 아니라 실행 중 `Check` 호출 횟수입니다. 무작위 맵 재시도·이동 경로 길이·시간에 따른 상태 갱신·TCP 읽기 단위에 따라 달라집니다. 성공 기준은 특정 숫자가 아니라 두 시나리오 PASS 메시지와 정상 완료입니다. 결정적 `BombTests`의 합계는 별도 출력됩니다. 빌드 후 아래 명령으로 실제 TCP 테스트를 실행합니다. 이 작업으로 운영 큐 크기·프로토콜·게임 규칙·기존 검증 조건은 변경하지 않았습니다.
+
+별도 터미널에서 서버 하나와 클라이언트 둘을 실행합니다.
 
 ```bat
 NetworkTest\Common\build\Server.exe
 NetworkTest\Common\build\Client.exe
 ```
 
-For the ice-map state test, start the server with `Server.exe 3`, connect two
-clients, and press R in both. Both print the ice map and initial hearts 3,3.
-The room's `ResolveIceHits` accepts confirmed player hits from one game update,
-applies all damage, and then resolves the result once. Bomb handling must
-report each bomb/player pair once, as in the existing game hit flags.
-The server Bomb update supplies this confirmed hit batch. Both games apply
-the server's final hearts and result, including the same-tick draw case.
+Ice 상태 테스트는 `Server.exe 3`으로 시작한 뒤 두 클라이언트를 연결하고 둘 다 R을 누릅니다. 양쪽에 Ice 맵과 초기 하트 3,3이 표시되어야 합니다. 방의 `ResolveIceHits`는 한 게임 갱신의 확정 피격을 받아 모든 피해를 적용한 뒤 결과를 한 번 판정합니다. 폭탄 처리는 기존 피격 플래그와 같이 폭탄/플레이어 쌍마다 한 번만 보고해야 합니다. 서버 폭탄 갱신이 이 확정 피격 묶음을 만들고 두 게임은 같은 틱 무승부를 포함해 서버의 최종 하트·결과를 적용합니다.
 
-Run Client.exe again for the third-client rejection test. Press Enter or
-Ctrl+C in a running application to shut it down. The server keeps accepting
-connections after either player leaves. A rejected client prints SC_ERROR
-and exits with code 2; normal shutdown exits with code 0; local communication
-or protocol failures exit with code 1. Startup connect remains a blocking TCP
-connect; subsequent communication uses nonblocking sockets.
+세 번째 클라이언트 거부는 `Client.exe`를 하나 더 실행해 확인합니다. Enter나 Ctrl+C로 종료합니다. 서버는 어느 플레이어가 나가도 새 연결을 계속 받습니다. 거부된 클라이언트는 `SC_ERROR`를 출력하고 종료 코드 2로 끝납니다. 정상 종료는 0, 로컬 통신·프로토콜 실패는 1입니다. 콘솔 클라이언트의 최초 TCP 연결은 블로킹이며 이후 통신은 논블로킹 소켓을 사용합니다.
 
-## CrazyArcade online movement and Bomb/Ice combat
+## CrazyArcade 온라인 이동과 폭탄·Ice 전투
 
-Build Server.exe, Client.exe and CrazyArcade.exe from the same revision
-(protocol **19**). Run Server.exe on the host, then run
-`CrazyArcade.exe --online <server IPv4>` on each PC. `--online` alone uses
-127.0.0.1:9000; launching without arguments keeps the local game.
+현재 프로토콜 **20**으로 서버·콘솔 클라이언트·게임을 함께 빌드합니다. 호스트에서 `Server.exe`를 실행한 뒤 각 PC에서 `CrazyArcade.exe --online <서버 IPv4>`를 실행합니다. `--online`만 지정하면 127.0.0.1:9000을 사용하고, 인수 없이 실행하면 로컬 게임을 사용합니다.
 
-The window title shows the assigned slot and readiness. The host selects
-1/2/3 (Forest/City/Ice). A and D cycle each player's own seven colors;
-the check mark follows the color confirmed by the server. R readies the local
-player, and C cancels their readiness before the match starts.
-When the server reports that the other player left, the lobby title keeps
-the departure notice until a replacement joins or a new match loads.
-The game applies the shared map snapshot before automatically sending
-CS_LOADED. After both load, both players use WASD to move and Space to place a Bomb.
-Releasing movement keys or losing focus sends NONE; an active tile step is
-allowed to finish. Space requests one Bomb on the first key-down (autorepeat
-is ignored). Placement uses the server's
-last completed tile, preserves the current direction, and is blocked by
-occupied cells and the owner's active Bomb limit (including visible blasts).
-Bombs, obstacle changes and Ice damage/results now come from the server.
-Online basic-item pickup is available in Forest and City. Vote with R on the
-result screen to play another match on the same connection.
+창 제목에는 배정된 슬롯과 준비 상태가 표시됩니다. 호스트는 1/2/3으로 Forest/City/Ice를 선택합니다. A/D는 자신의 색상 7종을 순환하며 체크 표시는 서버가 확정한 색상을 따라갑니다. R은 자신의 준비, C는 경기 시작 전 준비 취소입니다. 상대 이탈 알림은 새 플레이어가 참가하거나 새 경기 로딩이 시작될 때까지 로비 제목에 유지됩니다.
 
-## Console movement diagnostic
+게임은 공통 맵 스냅샷을 적용한 뒤 `CS_LOADED`를 자동 전송합니다. 둘 다 로딩을 마치면 각 플레이어가 WASD로 이동하고 Space로 폭탄을 놓습니다. 이동 키를 놓거나 포커스를 잃으면 NONE을 보내되 진행 중인 한 칸 이동은 끝까지 완료합니다. Space는 최초 키 누름에만 폭탄 하나를 요청하고 자동 반복은 무시합니다.
 
-Old binaries are rejected by the HELLO version check. Existing packet
-IDs are unchanged. The default server address is
-127.0.0.1:9000; Client.exe also accepts a server IPv4 argument.
+폭탄 설치는 서버의 마지막 이동 완료 칸을 기준으로 하며 현재 방향을 유지합니다. 점유된 칸이나 자신의 활성 폭탄 한도에 걸리면 설치되지 않습니다. 활성 한도에는 보이는 폭발도 포함됩니다. 폭탄·장애물 변화·Ice 피해와 결과는 서버에서 받습니다. 온라인 기본 아이템 획득은 Forest와 City에서 가능합니다. 결과 화면의 R은 같은 연결로 재경기를 요청하는 동의입니다.
 
-1. Start Server.exe, then Client.exe in two separate console windows.
-2. Wait for SC_WELCOME assigning Player 1 and Player 2.
-3. In each client, press W/A/S/D (upper or lower case) for UP/LEFT/DOWN/RIGHT.
-4. Press X for NONE. No Enter is needed for movement; Enter still exits.
-5. Verify server lines such as `Player 1 -> RIGHT, sequence=1` and
-   `Player 2 -> UP, sequence=1`. Input can be entered at both clients concurrently.
-6. Exit one client with Enter or Ctrl+C, verify SC_PEER_LEFT at the other,
-   then reconnect and check that the freed slot is reused.
+## 콘솔 이동 통신 확인
 
-The client prints `Queued CS_INPUT` when it queues a valid key after WELCOME.
-Each connection starts at sequence 1; unrelated keys do not advance it. Console
-key repeat may send additional inputs. Releasing a key does not produce a
-console key-up request: X explicitly sends NONE for this transport-only test.
-Enter/Ctrl+C exits, and input received before WELCOME is not sent.
+이전 실행 파일은 HELLO 버전 검사에서 거부합니다. 기존 패킷 번호는 유지합니다. 기본 주소는 127.0.0.1:9000이며 `Client.exe`의 인수로 서버 IPv4를 지정할 수도 있습니다.
 
-CS_INPUT has a six-byte payload: one directionMask byte, a big-endian uint32
-sequence, and placeBomb uint8 (0 or 1). Only NONE=0x00, UP=0x01, DOWN=0x02, LEFT=0x04,
-RIGHT=0x08 are valid; combined masks and any other payload length are rejected.
-There is no player-ID field. The server uses the approved session's playerId.
-Zero matchId is a diagnostic only and cannot move a player. During play, only
-the current match and increasing sequences can change the intended direction.
-Old match IDs are ignored; unapproved sessions, malformed input or future
-match IDs receive SC_ERROR. The client stops rather than wrapping its sequence.
+1. 서버 하나와 클라이언트 둘을 각각 별도 콘솔 창에서 실행합니다.
+2. `SC_WELCOME`에서 Player 1과 Player 2가 배정될 때까지 기다립니다.
+3. 각 클라이언트에서 W/A/S/D로 위/왼쪽/아래/오른쪽 방향을 보냅니다. 대소문자 모두 허용합니다.
+4. X는 NONE입니다. 이동에는 Enter가 필요 없으며 Enter는 종료입니다.
+5. 서버에서 `Player 1 -> RIGHT, sequence=1`, `Player 2 -> UP, sequence=1` 등의 로그를 확인합니다. 두 클라이언트에서 동시에 입력할 수 있습니다.
+6. 한 클라이언트를 Enter나 Ctrl+C로 종료해 상대의 `SC_PEER_LEFT`를 확인한 뒤 재접속하여 빈 슬롯이 재사용되는지 확인합니다.
 
-The server main loop advances movement every 20 ms. SC_PLAYER_STATE sends the
-initial positions and subsequent changes as a pair, with the server tick.
-The client applies server positions; it does not simulate movement locally.
-Ice and Forest keep their existing state formats.
+클라이언트는 WELCOME 후 유효한 키를 큐에 넣으면 `Queued CS_INPUT`을 출력합니다. 연결별 순번은 1부터 시작하며 다른 키는 순번을 증가시키지 않습니다. 콘솔의 키 반복은 추가 입력을 보낼 수 있습니다. 키를 놓는 것만으로 키 해제 요청이 발생하지 않으므로 이 통신 테스트에서는 X로 NONE을 명시적으로 보냅니다. WELCOME 이전 입력은 보내지 않습니다.
 
-## Wire contract
+`CS_INPUT` 페이로드는 방향 마스크 1바이트, 빅엔디언 `uint32` 순번, `placeBomb uint8`(0 또는 1)의 6바이트입니다. 방향은 NONE=0x00, UP=0x01, DOWN=0x02, LEFT=0x04, RIGHT=0x08만 허용합니다. 조합 마스크와 다른 길이는 거부합니다. 플레이어 ID 필드는 없으며 서버가 승인된 세션의 `playerId`를 사용합니다.
 
-| Offset | Bytes | Field |
+`matchId=0`은 통신 확인용으로 플레이어를 움직이지 않습니다. 경기 중에는 현재 경기와 증가하는 순번만 이동 방향을 바꿀 수 있습니다. 이전 경기 ID는 무시하며 승인되지 않은 세션·잘못된 입력·미래 경기 ID에는 `SC_ERROR`를 보냅니다. 클라이언트는 순번이 한계에 도달하면 0으로 순환하지 않고 종료합니다.
+
+서버 메인 루프는 20ms마다 이동을 갱신합니다. `SC_PLAYER_STATE`는 초기 위치와 이후 변경을 두 플레이어 묶음으로 서버 틱과 함께 보냅니다. 클라이언트는 위치를 로컬에서 시뮬레이션하지 않고 서버 위치를 적용합니다. Ice·Forest의 기존 상태 형식은 유지합니다.
+
+## 패킷 전송 규약
+
+| 오프셋 | 바이트 수 | 필드 |
 | --- | --- | --- |
-| 0 | 4 | packetSize, including header |
-| 4 | 2 | packetType |
-| 6 | 4 | matchId (0 for lobby/control, nonzero for each match) |
-| 10 | packetSize - 10 | payload |
+| 0 | 4 | 헤더를 포함한 `packetSize` |
+| 4 | 2 | `packetType` |
+| 6 | 4 | `matchId` — 로비·제어는 0, 경기는 0이 아닌 고유 ID |
+| 10 | packetSize - 10 | 페이로드 |
 
-The header is exactly 10 explicitly serialized bytes, independent of C++
-structure padding. All multibyte integers, including payload version/error
-fields, use big-endian network byte order. Valid lengths are 10 through
-1,048,576 bytes. The recv scratch buffer is 4096 bytes; it is not a packet
-size limit. Unknown packet types and invalid lengths are rejected.
+헤더는 C++ 구조체 패딩과 무관하게 명시적으로 직렬화한 10바이트입니다. 페이로드의 버전·오류 필드를 포함한 모든 다중 바이트 정수는 빅엔디언 네트워크 바이트 순서를 사용합니다. 허용 패킷 길이는 10~1,048,576바이트입니다. `recv` 임시 버퍼 4096바이트는 패킷 크기 제한이 아닙니다. 알 수 없는 패킷 종류와 잘못된 길이는 거부합니다.
 
-| Type | Value | Payload |
+아래 표는 **현재 프로토콜 20** 기준입니다.
+
+| 패킷 | 번호 | 페이로드 |
 | --- | --- | --- |
-| CS_HELLO | 1 | gameVersion uint16 (1), protocolVersion uint16 (19) |
-| SC_WELCOME | 2 | playerId uint8 (1 or 2) |
-| SC_ROOM_STATE | 3 | count, P1 ready, P2 ready, map, P1 color, P2 color, hostId (uint8 each) |
-| SC_ERROR | 4 | errorCode uint16 |
-| SC_PEER_LEFT | 5 | departed playerId uint8 (1 or 2) |
-| SC_SNAPSHOT | 6 | map and basic item state |
-| SC_EVENT | 7 | obstacle broken, item collected/destroyed, or City item landed |
-| CS_INPUT | 8 | directionMask uint8, sequence uint32, placeBomb uint8 |
-| SC_STATE | 9 | Ice hearts/result, Forest apples/baskets/result, or City time/result/train/falling items |
-| SC_MATCH_END | 10 | final Ice, Forest, or City state |
-| CS_READY | 11 | ready uint8 (0 cancel, 1 ready), matchId=0 |
-| CS_LOADED | 12 | empty, matchId=current snapshot ID |
-| SC_MATCH_START | 13 | empty, matchId=current snapshot ID |
-| SC_MATCH_CANCEL | 14 | reason uint8 (1 departure, 2 timeout, 3 unready, 4 rematch), matchId=retired ID |
-| CS_SELECT | 15 | kind uint8 (1 map, 2 self color), value uint8; matchId=0 |
-| SC_PLAYER_STATE | 16 | serverTick uint32; P1 then P2, each [x, y, targetX, targetY, progress uint16, facing] |
-| SC_BOMB_STATE | 17 | serverTick uint32, Bomb sequence uint32, count uint16, full Bomb list |
-| CS_RESYNC | 18 | empty, matchId=current ID |
-| SC_FULL_STATE | 19 | recovery sequence, finished flag, pickup counts, map, Player and Bomb frames |
-| CS_REMATCH | 20 | empty, matchId=finished ID |
-| SC_REMATCH_STATE | 21 | P1 vote and P2 vote as uint8 (0 waiting, 1 agreed), matchId=finished ID |
+| CS_HELLO | 1 | `gameVersion uint16`(1), `protocolVersion uint16`(20) |
+| SC_WELCOME | 2 | `playerId uint8`(1 또는 2) |
+| SC_ROOM_STATE | 3 | 인원, P1 준비, P2 준비, 맵, P1 색상, P2 색상, 호스트 ID — 각각 `uint8` |
+| SC_ERROR | 4 | `errorCode uint16` |
+| SC_PEER_LEFT | 5 | 이탈한 `playerId uint8`(1 또는 2), `reason uint8`(1 정상 종료, 2 전송 오류, 3 무응답 시간 초과, 4 프로토콜 오류) |
+| SC_SNAPSHOT | 6 | 맵과 기본 아이템 상태 |
+| SC_EVENT | 7 | 장애물 파괴, 아이템 획득·소멸, 사과 획득·상실, City 아이템 착지·피격 효과 |
+| CS_INPUT | 8 | `directionMask uint8`, `sequence uint32`, `placeBomb uint8` |
+| SC_STATE | 9 | Ice 하트·결과, Forest 사과·바구니·결과, City 시간·결과·기차·낙하 아이템 |
+| SC_MATCH_END | 10 | Ice·Forest·City의 최종 상태 |
+| CS_READY | 11 | `ready uint8`(0 취소, 1 준비), matchId=0 |
+| CS_LOADED | 12 | 빈 페이로드, matchId=현재 스냅샷 ID |
+| SC_MATCH_START | 13 | 빈 페이로드, matchId=현재 스냅샷 ID |
+| SC_MATCH_CANCEL | 14 | `reason uint8`(1 이탈, 2 시간 초과, 3 준비 취소, 4 재경기), matchId=종료할 경기 ID |
+| CS_SELECT | 15 | `kind uint8`(1 맵, 2 자신의 색상), `value uint8`, matchId=0 |
+| SC_PLAYER_STATE | 16 | `serverTick uint32`, P1·P2 순서로 각각 `[x, y, targetX, targetY, progress uint16, facing]` |
+| SC_BOMB_STATE | 17 | `serverTick uint32`, 폭탄 순번 `uint32`, 개수 `uint16`, 전체 폭탄 목록 |
+| CS_RESYNC | 18 | 마지막 적용 플레이어 틱 `uint32`, matchId=현재 경기 ID |
+| SC_FULL_STATE | 19 | 복구 순번·종료 여부·획득 수·맵·Player·Bomb 상태 |
+| CS_REMATCH | 20 | 빈 페이로드, matchId=종료된 경기 ID |
+| SC_REMATCH_STATE | 21 | P1·P2 동의 상태 각각 `uint8`(0 대기, 1 동의), matchId=종료된 경기 ID |
+| CS_HEARTBEAT | 22 | 빈 페이로드, matchId=0 |
+| SC_HEARTBEAT | 23 | 빈 페이로드, matchId=0 |
 
-SC_PLAYER_STATE uses the active match ID and exactly 18 payload bytes.
-Coordinates are tile indices (x=column, y=row). Progress is measured in
-1/1200 of a tile; facing uses the existing direction-mask values except NONE.
+`SC_PLAYER_STATE`는 활성 경기 ID를 사용하며 페이로드는 정확히 18바이트입니다. 좌표는 타일 인덱스(x=열, y=행), 진행도는 한 칸의 1/1200 단위입니다. 바라보는 방향은 NONE을 제외한 기존 방향 마스크 값을 사용합니다.
 
-Error codes: 1 room full, 2 invalid request, 3 version mismatch, 4 HELLO timeout,
-5 selection denied (recoverable; the connection remains open).
-Only one CS_HELLO is permitted per connection; server-direction packets,
-wrong matchId, repeated HELLO, or wrong payload lengths are invalid requests.
-CS_INPUT is accepted only after HELLO approval and validates its direction mask.
-A full room can reject immediately on accept. Otherwise a slot is assigned
-only after validating HELLO. WELCOME precedes ROOM_STATE for a new player.
-ROOM_STATE is broadcast after approval, departure, and readiness changes; PEER_LEFT identifies
-the departing approved player. The client validates response direction,
-state, payload length, IDs, error codes, and matchId before printing.
+오류 코드는 1=방 가득 참, 2=잘못된 요청, 3=버전 불일치, 4=HELLO 시간 초과, 5=선택 거부입니다. 5번은 복구 가능한 오류로 연결을 유지합니다. 연결마다 `CS_HELLO`는 한 번만 허용합니다. 서버 송신용 패킷을 클라이언트가 보내거나, 잘못된 matchId·중복 HELLO·잘못된 페이로드 길이를 사용하면 잘못된 요청으로 처리합니다. `CS_INPUT`은 HELLO 승인 후에만 허용하며 방향 마스크를 검사합니다.
 
-## Map and basic item state
+방이 가득 차면 accept 직후 거부할 수 있습니다. 그 외에는 HELLO 검증 후에만 슬롯을 배정합니다. 신규 플레이어에게는 WELCOME을 ROOM_STATE보다 먼저 보냅니다. 승인·이탈·준비 변경 후 ROOM_STATE를 브로드캐스트하며 PEER_LEFT는 이탈한 승인 플레이어를 나타냅니다. 클라이언트는 출력 전에 응답 방향·상태·길이·ID·오류 코드·matchId를 검사합니다.
 
-Build the server and both clients together for protocol version 19. Once both
-players are ready, the server queues the same initial snapshot for both.
-The snapshot contains the stage byte, 400 row-major cells, and the two
-players' abilities in player-ID order. Each cell contains four bytes:
-obstacle, obstacle subtype, tile, and item type. A nonzero obstacle hides
-the item. Ability fields are blast range and bomb limit (uint16 each) and
-speed in tenths (uint8).
+## 맵과 기본 아이템 상태
 
-An ice snapshot appends three bytes: Player 1 hearts, Player 2 hearts, and
-result. SC_STATE and SC_MATCH_END use those same three bytes. Hearts are 0
-through 3. Results are 0 playing, 1 Player 1 win, 2 Player 2 win, 3 draw.
-Both players start with three hearts. Confirmed hits remove one heart each,
-and resolution occurs after all hits in the update. If both hearts reach
-zero in that update, the result is a draw. A resolved result is fixed.
+서버와 두 클라이언트는 현재 프로토콜 20으로 함께 빌드합니다. 두 플레이어가 준비하면 서버가 같은 초기 스냅샷을 양쪽 큐에 넣습니다. 스냅샷에는 스테이지 1바이트, 행 우선 400칸, 플레이어 ID 순서의 두 능력치가 들어갑니다. 칸마다 장애물·장애물 하위 종류·타일·아이템 종류의 4바이트를 사용합니다. 장애물이 0이 아니면 아이템은 숨겨집니다. 능력치는 폭발 범위·폭탄 한도 각각 `uint16`, 속도는 0.1 단위 `uint8`입니다.
 
-Protocol version 8 adds match loading/start/cancel (12-14) to lobby readiness (11), movement input (8), ice state (9), and
-match result (10). Rebuild the server and both clients together.
+Ice 스냅샷에는 P1 하트·P2 하트·결과 3바이트를 덧붙입니다. `SC_STATE`와 `SC_MATCH_END`도 같은 3바이트를 사용합니다. 하트는 0~3이며 결과는 0 진행 중, 1 P1 승리, 2 P2 승리, 3 무승부입니다. 두 플레이어는 하트 3개로 시작합니다. 확정 피격마다 하트 하나를 차감하고 한 갱신의 모든 피격을 적용한 뒤 결과를 판정합니다. 같은 갱신에서 둘 다 0이 되면 무승부이며 확정 결과는 바뀌지 않습니다.
 
-An item event contains a kind byte, the cell ID (uint16, row * 20 + column + 1)
-and the item type byte. Kind 1 clears a breakable obstacle and preserves the
-hidden item (0 if empty). Kind 2 clears a collected basic item and appends
-the winner's player ID (uint8) and resulting abilities. The receiver applies
-the server's resulting values. The test server sends the initial snapshot.
-The gameplay server can use the event encoders after authoritative obstacle
-and pickup handling.
+프로토콜 8에서 기존 로비 준비(11)·이동 입력(8)·Ice 상태(9)·경기 결과(10)에 로딩/시작/취소(12~14)를 추가했습니다. 버전이 바뀌면 서버와 두 클라이언트를 함께 빌드합니다.
 
-## Connection handling
+아이템 이벤트는 종류 1바이트, 칸 ID `uint16`(행 × 20 + 열 + 1), 아이템 종류 1바이트로 구성됩니다. 종류 1은 파괴 가능한 장애물을 제거하고 숨은 아이템을 보존합니다. 빈 아이템은 0입니다. 종류 2는 획득한 기본 아이템을 제거하고 획득자 ID `uint8`와 적용 후 능력치를 덧붙입니다. 수신자는 서버가 보낸 최종 값을 적용합니다. 테스트 서버는 초기 스냅샷을 보내며 게임 서버는 장애물 파괴·획득을 확정한 뒤 이벤트 인코더를 사용할 수 있습니다.
 
-The server owns its connection list and two player slots on one select event
-loop. There are no concurrent reads/writes of player state. The console
-control handler shares only an Interlocked-controlled stop flag. A departed
-player's slot is released, and notifications are queued for remaining peers.
-Up to 16 total pending/approved/rejected sockets are serviced; further TCP
-connections remain in the OS listen backlog until capacity is available.
-Unapproved connections have a 5-second HELLO deadline. Rejection has a bounded
-2-second drain deadline so an unresponsive peer cannot occupy resources
-indefinitely. The client waits at most 10 seconds for WELCOME.
+## 연결 처리
 
-Each connection owns a ReceiveBuffer and a bounded FIFO of PendingSend
-objects (64 packets). ReceiveOnce reads at most 4096 bytes; TryExtract drains
-all complete frames and retains incomplete headers/payloads. recv returning
-0 terminates a clean connection; an incomplete frame at EOF is a protocol
-error. Invalid framing poisons the parser and ends the session.
+서버 메인 루프가 연결 목록과 플레이어 슬롯 둘을 소유합니다. 플레이어 상태를 여러 스레드가 동시에 읽고 쓰지 않습니다. 콘솔 제어 처리기는 Interlocked로 제어하는 중지 플래그만 공유합니다. 이탈한 플레이어의 슬롯을 해제하고 남은 상대에게 알림을 큐에 넣습니다.
 
-PendingSend preserves the partial-send cursor. On WSAEWOULDBLOCK the queue
-is retained and resumed on select writability; packet bytes never interleave.
-A queue overflow or socket error ends the affected connection. Error responses
-are flushed before send-side shutdown; in-flight input is drained to avoid
-losing SC_ERROR to a TCP reset. All sockets close before WSACleanup.
-The select timeout (100 ms) allows console shutdown and deadline checks.
-There are no sleep calls or busy retry loops.
+대기·승인·거부 상태를 합쳐 최대 16개 소켓을 처리합니다. 한도가 차면 추가 연결은 여유가 생길 때까지 OS의 수신 대기열에 남습니다. 승인 전 HELLO 제한은 5초, 거부 후 전송 정리 제한은 2초입니다. 무응답 상대가 자원을 무기한 점유하지 않도록 하며 클라이언트의 WELCOME 대기는 최대 10초입니다.
 
-## Automated verification
+각 연결은 `ReceiveBuffer`와 최대 64개의 `PendingSend` FIFO 큐를 소유합니다. `ReceiveOnce`는 최대 4096바이트를 읽고 `TryExtract`는 완성된 모든 프레임을 꺼내며 미완성 헤더·페이로드는 보관합니다. `recv`의 0 반환은 정상 연결 종료이며 EOF에서 미완성 프레임이 남으면 프로토콜 오류입니다. 잘못된 프레이밍은 파서를 오류 상태로 만들고 세션을 종료합니다.
 
-After building, run this from PowerShell at the repository root:
+`PendingSend`는 부분 전송 위치를 보존합니다. `WSAEWOULDBLOCK`이면 큐를 유지하고 `select`의 쓰기 가능 알림에서 재개하므로 패킷 바이트가 뒤섞이지 않습니다. 큐 초과나 소켓 오류는 해당 연결을 종료합니다. 오류 응답을 전송한 뒤 송신 방향을 종료하고, 전송 중 입력은 비워 TCP 리셋 때문에 `SC_ERROR`가 사라지지 않도록 합니다. 모든 소켓을 닫은 뒤 `WSACleanup`을 호출합니다.
+
+초기 구현의 `select` 제한 시간은 100ms로 콘솔 종료·기한을 확인했습니다. 현재 구현에는 앞서 설명한 연결별 수신 스레드와 경기 틱 대기·종료 처리가 추가되어 있습니다.
+
+## 자동 검증
+
+빌드 후 `CrazyAcade` 디렉터리의 PowerShell에서 실행합니다.
 
 ```powershell
 Add-Type -Path NetworkTest/Common/IntegrationTests.cs
 [NetworkIntegrationTests]::Run((Join-Path (Get-Location) 'NetworkTest/Common/build'))
 ```
 
-Use a new PowerShell process after changing the test source, since Add-Type
-cannot replace an already loaded type. Port 9000 must be free. The harness
-starts and cleans up only its own application processes and uses redirected
-stdin for normal Enter shutdown.
+`Add-Type`은 이미 로드한 형식을 교체할 수 없으므로 테스트 소스를 바꾼 뒤에는 새 PowerShell 프로세스를 사용합니다. 9000번 포트가 비어 있어야 합니다. 테스트 도구는 자신이 시작한 프로세스만 정리하고 정상 Enter 종료에는 리디렉션한 표준 입력을 사용합니다.
 
-Actual executable tests cover two concurrent clients and distinct IDs,
-ROOM_STATE at both clients, third-client SC_ERROR, normal client departure,
-PEER_LEFT, slot reuse, renewed room broadcasts, game/protocol version mismatch,
-simultaneous console movement inputs, independent sequences and Session IDs,
-invalid movement masks/lengths/matchId and input before HELLO approval,
-invalid matchId/direction/payload/length/type, segmented writes, coalesced
-repeated requests, truncated EOF, handshake timeout, and normal server shutdown
-with a connected client. Segmented writes alone do not force TCP segmentation;
-the unit tests deterministically check every two-part frame split position.
+실제 실행 파일 검증 범위는 다음과 같습니다.
 
-PacketTests checks exact wire bytes, split/merged frames, maximum-size frames,
-all five input directions, uint32 sequence round trips, all 256 direction-byte
-values, invalid input sizes, and every split of the 16-byte CS_INPUT frame,
-invalid lengths/types, short sends, WSAEWOULDBLOCK resumption, 4096-byte recv,
-EOF/truncated EOF, and socket errors. Short sends and would-block are forced
-using scripted Winsock substitutes in the actual SocketUtils implementation;
-the integration harness does not claim to force those conditions on TCP.
+- 동시 클라이언트 둘과 서로 다른 ID, 양쪽 ROOM_STATE, 세 번째 클라이언트의 SC_ERROR
+- 정상 이탈·PEER_LEFT·슬롯 재사용·새 방 상태 브로드캐스트
+- 게임/프로토콜 버전 불일치, 동시 콘솔 이동, 독립 순번·세션 ID
+- 잘못된 이동 마스크·길이·matchId, HELLO 승인 전 입력
+- 잘못된 matchId·전송 방향·페이로드·길이·패킷 종류
+- 나눠 쓰기, 합쳐진 반복 요청, 미완성 프레임의 EOF, 핸드셰이크 시간 초과
+- 클라이언트가 연결된 상태의 정상 서버 종료
 
-## Lobby ready/cancel test
+나눠 쓴 것만으로 TCP 분할을 강제할 수는 없습니다. 단위 테스트는 프레임을 두 조각으로 나눌 수 있는 모든 위치를 결정적으로 확인합니다.
 
-Build both applications together for protocol version 19. Versions 1 through 18
-are rejected at HELLO. Existing packet
-numbers 1 through 10 are unchanged; CS_READY is 11.
+`PacketTests`는 정확한 전송 바이트·분할/병합·최대 크기 프레임·방향 5종·uint32 순번 왕복·방향 바이트 256개·잘못된 입력 크기·16바이트 CS_INPUT 전체 분할 위치를 검사합니다. 잘못된 길이/종류·짧은 전송·WSAEWOULDBLOCK 후 재개·4096바이트 수신·EOF/미완성 EOF·소켓 오류도 확인합니다. 짧은 전송과 would-block은 실제 `SocketUtils` 안의 Winsock 대체 함수로 강제하며 실제 TCP 테스트가 그 조건을 강제로 만들었다고 주장하지 않습니다.
 
-After WELCOME, press R/r to ready and C/c to cancel, without Enter. W/A/S/D,
-X, Enter and Ctrl+C retain their existing behavior. ROOM_STATE prints, for
-example, `SC_ROOM_STATE: count=2 ready=1,0` (Player 1 ready, Player 2 unready).
-Both clients initially show `ready=0,0`; R at Player 1 produces `1,0`, C
-produces `0,0`. Ready Player 1 again, exit it, and reconnect: the reused slot
-must show `0,0` at both clients. Both ready players now enter the loading flow described below.
+## 로비 준비·취소 테스트
 
-CS_READY requires an approved Player ID 1 or 2, matchId=0, exactly one byte,
-and value 0 or 1. Invalid requests use BadRequest and close the connection.
-Repeated requests for the current value are accepted without a broadcast.
-SC_ROOM_STATE is exactly seven bytes `[count, player1Ready, player2Ready, map, player1Color, player2Color, hostId]`;
-readiness values must be 0 or 1. An empty slot is always reported as unready.
-Readiness belongs to the connection and is reset on approval, including slot reuse.
+현재 프로토콜 20으로 두 애플리케이션을 함께 빌드합니다. 이전 버전은 HELLO에서 거부합니다. 기존 패킷 1~10은 유지하며 `CS_READY`는 11입니다.
 
-The integration harness checks both players' ready/cancel inputs, broadcasts
-at both real clients, ready-player departure/replacement, invalid CS_READY
-lengths/values/matchId and requests before approval. PacketTests checks every
-ready byte value, exact CS_READY wire bytes and every split, plus ROOM_STATE
-payload lengths and value bounds using the client's shared validator.
+WELCOME 후 Enter 없이 R/r로 준비, C/c로 취소합니다. W/A/S/D·X·Enter·Ctrl+C 동작은 유지됩니다. 예를 들어 `SC_ROOM_STATE: count=2 ready=1,0`은 P1만 준비된 상태입니다. 처음에는 양쪽 `0,0`, P1의 R 후 `1,0`, C 후 `0,0`이어야 합니다. P1이 다시 준비한 뒤 종료·재접속하면 재사용 슬롯을 포함해 양쪽 모두 `0,0`이어야 합니다. 둘 다 준비하면 아래 로딩 절차로 넘어갑니다.
 
-## Match loading and start (protocol 8)
+`CS_READY`는 승인된 플레이어 ID 1/2, matchId=0, 정확히 1바이트 값 0/1이 필요합니다. 잘못된 요청은 BadRequest 후 연결을 종료합니다. 현재 값과 같은 반복 요청은 허용하되 브로드캐스트하지 않습니다. `SC_ROOM_STATE`는 `[count, player1Ready, player2Ready, map, player1Color, player2Color, hostId]`의 정확한 7바이트입니다. 준비 값은 0/1이며 빈 슬롯은 항상 준비되지 않은 상태입니다. 준비 상태는 연결에 속하며 슬롯 재사용을 포함해 승인할 때 초기화합니다.
 
-No existing CS_LOADED, SC_MATCH_START or countdown contract was present in the
-repository. This transport test starts immediately after both loading replies;
-there is no countdown. Packet numbers 1-14 remain unchanged. The expanded
-ROOM_STATE is described below. Older binaries are rejected at HELLO. Rebuild both applications.
+실제 클라이언트 테스트는 양쪽 준비·취소·브로드캐스트, 준비한 플레이어의 이탈/대체, 잘못된 CS_READY 길이·값·matchId·승인 전 요청을 검사합니다. `PacketTests`는 준비 바이트 전체 값, 정확한 전송 바이트와 모든 분할, 공통 검증 함수로 ROOM_STATE의 길이·범위를 확인합니다.
 
-1. Start Server.exe and two Client.exe processes. Both begin unready.
-2. Press R in one client: the room waits, without sending a snapshot.
-3. Press R in the other: both receive SC_SNAPSHOT with the same nonzero matchId.
-4. Press L/l in one client after its snapshot is printed. Repeating L cannot
-   complete the other player's loading. No start is sent yet.
-5. Press L in the other client within 10 seconds of loading beginning. Each
-   client prints SC_MATCH_START with the same matchId exactly once.
-6. To test cancellation, reconnect as needed, ready both clients, then exit one
-   during loading, press C, or let 10 seconds elapse without both loading replies.
-   Remaining clients print SC_MATCH_CANCEL and ROOM_STATE with readiness reset.
-   Reconnect an absent player, press R in both, and L in both to retry.
+## 경기 로딩과 시작 (프로토콜 8 도입)
 
-SC_SNAPSHOT keeps the existing MapItemSync payload, including ice hearts; only
-its header now carries the match ID. The snapshot is generated once per attempt
-and broadcast unchanged to both clients. SC_STATE/SC_EVENT/SC_MATCH_END also use
-that ID. The client validates it before applying state. L is deliberately manual
-so the two-client loading barrier and timeout can be tested. It does not claim
-to measure rendering or game asset loading. W/A/S/D/X use matchId=0 before
-start and the current match ID after start.
+도입 전 저장소에는 `CS_LOADED`, `SC_MATCH_START`, 카운트다운 규약이 없었습니다. 이 통신 테스트는 두 로딩 응답 직후 시작하며 카운트다운은 없습니다. 패킷 번호 1~14는 유지합니다. 확장 ROOM_STATE는 아래에 설명하며 이전 실행 파일은 HELLO에서 거부합니다. 두 애플리케이션을 함께 빌드합니다.
 
-The server has Lobby, Loading and Playing phases. Loading completion is a bool
-per approved connection, not a reply count. Starting is deferred until after
-disconnect handling on the select loop; the deadline is checked before start.
-Match IDs increase for this server lifetime and are never reused. A well-formed
-LOADED for an older/canceled/started match is ignored, even during a new attempt.
-Zero/future IDs, nonempty payloads and unapproved senders receive BadRequest.
-The server refuses ID exhaustion rather than wrapping. Ready repeats are harmless.
-C during Loading cancels the pending match for both clients and clears both
-loaded flags. Only the sender loses their ready flag. Ready commands during
-Playing are ignored.
-Departure during Playing also returns survivors to the lobby in this console test.
+1. 서버 하나와 클라이언트 둘을 실행합니다. 처음에는 둘 다 준비되지 않은 상태입니다.
+2. 한쪽에서 R을 누르면 방은 스냅샷을 보내지 않고 기다립니다.
+3. 다른 쪽에서도 R을 누르면 같은 0이 아닌 matchId의 `SC_SNAPSHOT`을 양쪽에 보냅니다.
+4. 스냅샷 출력 후 한쪽에서 L/l을 누릅니다. 반복해도 상대의 로딩을 대신 완료하지 않으며 아직 시작하지 않습니다.
+5. 로딩 시작 10초 안에 다른 쪽에서도 L을 누르면 양쪽에 같은 matchId의 `SC_MATCH_START`를 정확히 한 번 보냅니다.
+6. 취소는 필요에 따라 재접속·양쪽 준비 후 로딩 중 한쪽 종료, C 입력, 또는 10초 동안 응답 미완료로 확인합니다. 남은 클라이언트는 `SC_MATCH_CANCEL`과 갱신된 ROOM_STATE를 받습니다. 이탈·시간 초과는 준비를 해제하고, C는 요청자의 준비만 해제합니다. 빈 슬롯을 다시 연결하고 R·L로 재시도합니다.
 
-The integration harness additionally checks one ready waits, one/duplicate
-LOADED waits, start once per client, loading departure, real 10-second timeout,
-successful retry, byte-identical snapshots, stale replies in the lobby and next
-attempt, start IDs/empty payloads, and malformed LOADED requests. PacketTests
-checks new packet framing, nonzero match IDs and every two-part split.
+`SC_SNAPSHOT`은 Ice 하트를 포함한 기존 MapItemSync 페이로드를 유지하고 헤더에 경기 ID를 담습니다. 시도마다 한 번 생성한 스냅샷을 양쪽에 동일하게 보냅니다. `SC_STATE`, `SC_EVENT`, `SC_MATCH_END`도 같은 ID를 사용하며 클라이언트는 상태 적용 전에 검사합니다.
 
-## Map and character color selection (protocol 8)
+L은 두 클라이언트의 로딩 장벽과 시간 초과를 시험하기 위해 의도적으로 수동입니다. 렌더링·게임 리소스 로딩 시간을 측정하지 않습니다. W/A/S/D/X는 시작 전 matchId=0, 시작 후 현재 경기 ID를 사용합니다.
 
-This implements the page-30 rules supplied in the task. The plan PDF is outside
-the repository. Values come from CrazyArcade.cpp's selected_stage branches and
-Player.cpp's colorHueTable indices; no new game map/color IDs are introduced.
+도입 당시 서버는 Lobby·Loading·Playing 단계를 사용했습니다. 로딩 완료는 응답 개수가 아니라 승인 연결별 bool입니다. select 루프에서 이탈 처리 후 시작하며 시작 전에 기한을 검사합니다. 경기 ID는 서버 실행 동안 증가하고 재사용하지 않습니다. 이전·취소·이미 시작한 경기의 정상 LOADED는 새 시도 중에도 무시합니다. 0/미래 ID·비어 있지 않은 페이로드·승인되지 않은 송신자는 BadRequest입니다. ID 소진 시 순환시키지 않고 시작을 거부합니다.
 
-CS_SELECT=15 has exactly two payload bytes `[kind, value]` and matchId=0.
-Kind 1 selects a map: 1 Forest, 2 City, 3 Ice. Kind 2 selects the sender's own
-color: 0 red, 1 orange, 2 yellow, 3 green, 4 mint, 5 blue, 6 purple.
-There is no player-ID field; the approved connection supplies identity.
-SC_ROOM_STATE=3 now contains seven uint8 fields in this order:
-`[count, P1 ready, P2 ready, map, P1 color, P2 color, hostId]`.
-The original count/ready prefix remains. Host ID is 0 for an empty room and 1
-or 2 otherwise. Vacant slots report color 0 and unready; new clients start at
-color 0. Both players may select the same color, as the existing game permits.
+준비 반복 요청은 무해합니다. 로딩 중 C는 양쪽의 현재 시도와 loaded 플래그를 취소하되 요청자의 준비만 해제합니다. Playing 중 준비 명령은 무시하며 경기 중 이탈 시 남은 플레이어는 로비로 돌아갑니다.
 
-Only the earliest connected, currently approved player can change the map.
-The server retains TCP accept order, so after that player leaves, the surviving
-player has permission even if a newcomer reuses Player 1's slot. The selected
-map persists across departures. Selection is allowed only in Lobby. Changing
-the map clears both ready flags; changing color clears only the sender's flag.
-Selecting an unchanged value preserves readiness and does not broadcast.
-Loading generates the selected map with the existing Forest/City/Ice initializer.
-The color choices stay frozen in ROOM_STATE through loading and start; this
-console task does not change game rendering or the MapItemSync snapshot payload.
+통합 테스트는 한쪽 준비 대기, 한쪽/중복 LOADED 대기, 클라이언트별 한 번 시작, 로딩 중 이탈, 실제 10초 시간 초과·재시도, 동일 스냅샷, 로비·다음 시도의 오래된 응답, 시작 ID·빈 페이로드, 잘못된 LOADED 요청을 검사합니다. `PacketTests`는 새 패킷 프레이밍·0이 아닌 경기 ID·모든 두 조각 분할을 검사합니다.
 
-Invalid lengths, kinds, values, matchId, or unapproved senders receive the existing
-BadRequest and disconnect. A valid request without map permission, or outside
-Lobby, receives SC_ERROR code 5 (Selection denied) without disconnecting or
-changing room state. Both server and client use protocol version 12 so version-7
-clients cannot interpret the expanded ROOM_STATE accidentally.
+## 맵과 캐릭터 색상 선택 (프로토콜 8 도입 기록)
 
-After WELCOME, use these keys without Enter (letters accept either case):
+작업 당시 제공된 기획서 30쪽 규칙을 구현했습니다. 당시에는 기획 PDF를 저장소 밖의 자료로 참조했습니다. 값은 `CrazyArcade.cpp`의 `selected_stage` 분기와 `Player.cpp`의 `colorHueTable` 인덱스를 사용하며 새 맵·색상 ID를 만들지 않았습니다.
 
-| Keys | Selection |
+`CS_SELECT=15`의 페이로드는 정확히 `[kind, value]` 2바이트이며 matchId=0입니다. kind 1은 맵 선택(1 Forest, 2 City, 3 Ice), kind 2는 자신의 색상(0 빨강, 1 주황, 2 노랑, 3 초록, 4 민트, 5 파랑, 6 보라)입니다. 플레이어 ID 필드는 없고 승인 연결에서 신원을 확인합니다.
+
+`SC_ROOM_STATE=3`은 `[count, P1 ready, P2 ready, map, P1 color, P2 color, hostId]` 순서의 uint8 7개입니다. 기존 인원·준비 접두부를 유지합니다. 빈 방의 호스트 ID는 0, 그 외에는 1 또는 2입니다. 빈 슬롯은 색상 0·준비 해제이며 신규 연결도 색상 0으로 시작합니다. 기존 게임과 같이 두 플레이어가 같은 색상을 고를 수 있습니다.
+
+현재 승인된 플레이어 중 가장 먼저 연결된 사람만 맵을 바꿀 수 있습니다. 서버는 TCP accept 순서를 유지하므로 기존 호스트 이탈 후 새 연결이 P1 슬롯을 재사용해도 남은 플레이어가 호스트가 됩니다. 맵 선택은 이탈 후에도 유지됩니다. 선택은 로비에서만 가능합니다. 맵 변경은 양쪽 준비를, 색상 변경은 자신의 준비만 해제합니다. 같은 값을 선택하면 준비를 유지하고 브로드캐스트하지 않습니다.
+
+로딩 시 기존 Forest/City/Ice 초기화 함수로 선택한 맵을 만듭니다. 색상 선택은 로딩·시작 동안 ROOM_STATE에 고정됩니다. 당시 콘솔 선택 작업은 게임 렌더링이나 MapItemSync 스냅샷 페이로드를 변경하지 않았습니다.
+
+잘못된 길이·kind·값·matchId·승인 전 요청은 BadRequest 후 연결을 종료합니다. 정상 요청이어도 맵 권한이 없거나 로비 밖이면 연결·방 상태를 유지한 채 `SC_ERROR` 코드 5(선택 거부)를 보냅니다. 당시 설명에서는 확장 ROOM_STATE를 이전 클라이언트가 해석하지 않도록 프로토콜 12를 사용했습니다. 현재 접속 버전은 20입니다.
+
+WELCOME 후 Enter 없이 사용하며 문자는 대소문자를 구분하지 않습니다.
+
+| 키 | 선택 |
 | --- | --- |
-| 1 / 2 / 3 | Forest / City / Ice map (host only) |
-| Z / V / B / N / M / J / K | Red / Orange / Yellow / Green / Mint / Blue / Purple (self) |
-| R / C / L | Ready / cancel / loaded after snapshot (existing flow) |
+| 1 / 2 / 3 | Forest / City / Ice 맵 — 호스트만 가능 |
+| Z / V / B / N / M / J / K | 빨강 / 주황 / 노랑 / 초록 / 민트 / 파랑 / 보라 — 자신의 색상 |
+| R / C / L | 준비 / 취소 / 스냅샷 확인 후 로딩 완료 |
 
-Example output: `SC_ROOM_STATE: count=2 ready=0,1 map=2 colors=2,5 host=1`.
-Build and launch the applications with the commands above. Change selections
-before both clients ready, compare both outputs, then press R at both and L
-at both after receiving snapshots to verify the selected map starts.
+출력 예시는 `SC_ROOM_STATE: count=2 ready=0,1 map=2 colors=2,5 host=1`입니다. 위 명령으로 빌드·실행하고 둘 다 준비하기 전에 선택을 변경해 양쪽 출력을 비교합니다. 둘 다 R을 누르고 스냅샷을 받은 뒤 둘 다 L을 눌러 선택한 맵이 시작되는지 확인합니다.
 
-Selection tests run in IntegrationTests.Run alongside all existing tests. They
-cover identical client displays, guest denial with connection retained, both
-readiness reset rules, unchanged choices, host transfer/slot reuse, selection
-denial during Loading, and City/Ice loading/start. A combined ready/select write
-also exercises clearing both flags before loading. As with other live TCP tests,
-one write alone does not guarantee a specific receive segmentation. Unit tests
-cover all 256 value/kind bytes, bad lengths, ROOM_STATE bounds, exact CS_SELECT
-wire bytes, and every two-part frame split.
+선택 테스트는 `IntegrationTests.Run`의 기존 검증과 함께 실행됩니다. 양쪽 표시 일치, 손님의 맵 선택 거부와 연결 유지, 두 준비 초기화 규칙, 동일 선택, 호스트 이전·슬롯 재사용, 로딩 중 선택 거부, City/Ice 로딩·시작을 확인합니다. 준비·선택 요청을 한 번에 써서 로딩 전에 두 준비 플래그가 해제되는지도 검사합니다. 한 번의 쓰기가 특정 TCP 수신 분할을 보장하지는 않습니다. 단위 테스트는 kind·값 바이트 256개, 잘못된 길이, ROOM_STATE 범위, 정확한 CS_SELECT 바이트, 모든 두 조각 분할을 확인합니다.
 
+## Forest 사과와 바구니 (프로토콜 12 도입)
 
-## Forest apples and baskets (protocol 12)
+Forest 플레이어는 사과를 최대 3개까지 들 수 있습니다. 새 나무 피격은 여유가 있으면 폭탄 소유자에게 사과 하나를 줍니다. 플레이어 피격은 들고 있던 사과만 없애고 바구니 누적 수는 유지합니다. 각 폭탄의 나무 방향·플레이어 피격은 기존 서버 전투 갱신에서 한 번씩 처리합니다.
 
-Forest players carry up to three apples. A new tree hit awards its Bomb owner
-one apple when there is room. A player hit clears carried apples and preserves
-their basket total. Each Bomb's tree directions and player hits are processed
-once as part of the existing server combat update.
+서버는 사과 획득·피격 후 각자의 바구니를 확인합니다. P1 바구니는 (8,19), P2는 (11,19)입니다. 바구니 바로 위나 양옆 칸에 도착하면 들고 있던 사과를 전부 자동으로 넣습니다. 누적 10개 이상이면 승리합니다. 같은 갱신에서 둘 다 조건을 충족하면 P1, P2 처리 순서 중 먼저 입금한 쪽을 기록하고 양쪽 최종 수량을 결과보다 먼저 보냅니다.
 
-The server checks each player's own basket after gains and hits. P1's basket
-is at (8,19) and P2's at (11,19). Reaching the tile above or either side of that
-basket automatically transfers all carried apples. A total of ten or more wins.
-When both players qualify within the same update, the server records the first
-deposit it processes (P1, then P2) and sends both final totals before the result.
+Forest 스냅샷에는 11바이트 Forest 상태를 덧붙여 페이로드가 1622바이트가 됩니다. `SC_STATE`와 `SC_MATCH_END`도 같은 형식을 사용합니다. P1·P2 순서의 보유 사과 수 `uint32` 2개(빅엔디언), 바구니 누적 수 `uint8` 2개, 승자 `uint8` 1개(0 진행 중, 1 P1, 2 P2)입니다. Forest `SC_EVENT`의 획득·상실 형식은 유지합니다. 프로토콜 14에서도 Ice·Forest 형식은 변경하지 않았습니다.
 
-The Forest snapshot appends the 11-byte Forest state, for 1622 payload bytes.
-SC_STATE and SC_MATCH_END use the same Forest layout. Player order is P1, P2:
-two big-endian uint32 carried counts, two uint8 basket totals, and one uint8
-winner (0 playing, 1 P1, 2 P2). Forest SC_EVENT gain/loss keeps the existing
-format. Ice and Forest layouts are unchanged in protocol 14.
+## 폭탄 상태·시간·최종 결과 (프로토콜 11 도입)
 
-## Bomb state, time and final results (protocol 11)
+`SC_BOMB_STATE`의 폭탄 항목 하나는 17바이트입니다. `bombId uint32`, 소유자·열·행·상태 각 `uint8`(1 설치, 2 폭발), 왼쪽/오른쪽/위/아래 범위 각 `uint16`, `displayTime uint8` 순서입니다. 다중 바이트 값은 빅엔디언이며 경기 ID는 헤더에 유지합니다.
 
-Each SC_BOMB_STATE entry is 17 bytes: bombId uint32, owner uint8,
-column uint8, row uint8, state uint8 (1 planted, 2 exploding),
-left/right/up/down reach uint16 each, and displayTime uint8.
-All multibyte values are big endian. Match identity stays in the header.
-The full list is sent when its state or server-supplied animation frame changes.
-Missing IDs are removed; a new ID owns a same-cell replacement independently.
-The Bomb sequence is separate from SC_PLAYER_STATE's tick. BombView contains
-no handles, pixels or C++ object bytes. Clients validate length, IDs, cells,
-state and displayTime before replacing their view.
+상태나 서버가 보낸 애니메이션 프레임이 달라지면 전체 목록을 보냅니다. 없는 ID는 제거하며 같은 칸의 교체 폭탄도 새 ID로 구분합니다. 폭탄 순번은 SC_PLAYER_STATE 틱과 별개입니다. `BombView`에는 핸들·픽셀·C++ 객체 메모리가 들어가지 않습니다. 클라이언트는 길이·ID·칸·상태·displayTime을 검사한 뒤 표시 상태를 교체합니다.
 
-The server consumes accepted placement events once at a game update, even
-when a placement fails. A later NONE never overwrites these events.
-Only the approved player's current match and increasing input sequence apply.
-Bomb IDs originate on the server, starting at 1 for each match.
+서버는 승인된 설치 이벤트를 설치 실패 여부와 무관하게 게임 갱신에서 한 번 소비합니다. 나중의 NONE이 이 이벤트를 덮어쓰지 않습니다. 승인된 플레이어의 현재 경기와 증가 순번만 적용합니다. 폭탄 ID는 서버가 경기마다 1부터 부여합니다.
 
-The fuse deadline is 1050 ms and removal is 550 ms after that deadline,
-using steady_clock elapsed milliseconds checked by the 20 ms game update.
-The local game's 21/11 callbacks at 50 ms provide these nominal durations.
-If a long server stall spans a blast's whole lifetime, its Board transition
-is still resolved once, then the expired blast is removed without retroactive
-damage against the players' new positions. Client paint/timer counts cannot
-start, delay or finish a blast.
+도화선 기한은 1050ms, 제거는 그 뒤 550ms입니다. 20ms 게임 갱신에서 `steady_clock`의 경과 밀리초로 검사합니다. 이는 로컬 게임의 50ms 콜백 21회/11회에 해당하는 명목 시간입니다. 서버가 폭발 전체 수명보다 오래 멈춰도 Board 전이는 한 번 처리한 뒤 만료 폭발을 제거합니다. 새 위치에 있는 플레이어에게 과거 피해를 소급하지 않습니다. 클라이언트의 그리기·타이머 횟수는 폭발 시작·지연·종료를 결정하지 않습니다.
 
-The shared Board uses 9 for planted Bombs. Obstacle 1 is broken in the server
-and its preassigned hidden item is retained; the existing SC_EVENT carries
-that change. Bomb occupancy uses the Bomb list, not an obstacle-break event.
-Obstacle 2 stops an arm without destruction and awards apples only in Forest.
-Bombs (9) and 3..6 keep their existing pass-through rule, without chain reactions.
-Players can escape their own planted tile and cannot re-enter it until explosion.
-Each Bomb can hit each player once; independent Bombs each cause damage.
+공통 Board의 9는 설치된 폭탄입니다. 장애물 1은 서버가 파괴하되 미리 배정한 숨은 아이템은 보존하고 기존 SC_EVENT로 보냅니다. 폭탄 점유는 장애물 파괴 이벤트가 아니라 폭탄 목록으로 처리합니다. 장애물 2는 파괴되지 않고 폭발 팔을 막으며 Forest에서만 사과를 줍니다. 폭탄(9)과 장애물 3~6은 기존 관통 규칙을 유지하고 연쇄 폭발은 없습니다. 플레이어는 자신이 설치한 칸에서 나올 수 있지만 폭발 전에는 다시 들어갈 수 없습니다. 폭탄 하나는 플레이어마다 한 번만 맞히며 다른 폭탄은 각각 피해를 줍니다.
 
-All new hits in one update reach the existing Ice rules before result resolution.
-On finish, final Player/Board/Bomb state precedes SC_STATE and SC_MATCH_END.
-The server's Finished phase blocks new movement, placement and damage.
-Unexploded Bombs are canceled and visible blasts expire without damage; Bomb
-cleanup packets remain valid after the result. The UI applies the same final
-hearts and game_winner, redraws the result, and accepts R as an online rematch
-vote. Cancellation and disconnect clear the online view.
+한 갱신의 모든 신규 피격을 기존 Ice 규칙에 적용한 뒤 결과를 판정합니다. 종료 시 최종 Player/Board/Bomb 상태를 SC_STATE·SC_MATCH_END보다 먼저 보냅니다. 서버 Finished 단계는 새 이동·설치·피해를 막습니다. 미폭발 폭탄은 취소하고 보이는 폭발은 추가 피해 없이 만료시킵니다. 결과 뒤에도 폭탄 정리 패킷은 유효합니다. UI는 같은 최종 하트·game_winner로 결과를 다시 그리고 R을 온라인 재경기 동의로 받습니다. 취소·이탈 시 온라인 표시를 비웁니다.
 
-Run the existing integration suite first, then these additional live checks:
+기존 통합 테스트를 먼저 실행한 뒤 추가 실제 TCP 검증을 실행합니다.
 
 ```powershell
 Add-Type -Path NetworkTest/Common/BombIntegrationTests.cs
 [BombIntegrationTests]::Run((Join-Path (Get-Location) 'NetworkTest/Common/build'))
 ```
 
-BombTests.exe covers deterministic deadlines (including stalled updates),
-placement/caps, Board occupancy and item preservation, all arms/edges,
-moving hit cells, owner/opponent deduplication, Ice results, and codecs.
-The live suite compares both recipients' bytes, checks consumed failed and
-replayed requests, repeated self damage and one match end, and walks P2
-through an actual walkable Ice route to test same-tick opponent hits/draws.
-It never changes the server world through a testing packet.
+`BombTests.exe`는 지연 갱신을 포함한 결정적 기한, 설치·한도, Board 점유·아이템 보존, 모든 방향·가장자리, 이동 중 피격 칸, 소유자·상대 중복 피격 방지, Ice 결과·코덱을 검증합니다. 실제 TCP 테스트는 양쪽 바이트를 비교하고 실패 요청 소비·재전송 거부·반복 자가 피해·한 번의 경기 종료를 검사합니다. P2를 실제 이동 가능한 Ice 경로로 움직여 같은 틱의 상대 피격·무승부도 확인합니다. 테스트 전용 패킷으로 서버 월드를 변경하지 않습니다.
 
-## Project Progress Report notes: November 18
+## 프로젝트 진행 보고서 참고: 11월 18일
 
-### Server state and reuse
+### 서버 상태와 기존 구현 재사용
 
-- Related plan: 3-4, 3-5, 5-2, 5-3, 5-4, 8-1.
-- Original plan: GameWorld/BombState own authoritative combat; reuse the old
-  Bomb operations after separating simulation from rendering.
-- Implementation: the existing Room owns a small pure ServerBomb list and
-  uses BombRules. The Win32 Bomb gains only a display-state adapter.
-- Reason: the integrated server already owns Player and Board state in Room;
-  linking the Win32 implementation would also import rendering dependencies.
-- Benefit: authoritative combat fits the current server without a GameWorld
-  migration; existing local Bomb function bodies remain unchanged.
-- Caution: pure server rules and local rules are separate implementations and
-  must be checked together when a combat rule changes.
-- Integration/follow-up: Room, BombRules.h, BombSync.h and Bomb::ApplyOnlineState
-  are affected. Player movement, IceState, Board and receiver threads are reused.
-- Report text: Server Bomb state was integrated into the existing Room instead
-  of introducing the full planned GameWorld. A small display adapter lets the
-  actual game render authoritative Bombs while retaining its local game path.
+- **관련 계획:** 3-4, 3-5, 5-2, 5-3, 5-4, 8-1
+- **원래 계획:** GameWorld/BombState가 서버의 확정 전투 상태를 소유하고, 시뮬레이션과 렌더링을 분리한 뒤 기존 Bomb 연산을 재사용합니다.
+- **구현:** 기존 Room이 작은 순수 `ServerBomb` 목록을 소유하고 `BombRules`를 사용합니다. Win32 Bomb에는 표시 상태 어댑터만 추가했습니다.
+- **이유:** 통합 서버의 Room이 이미 Player·Board 상태를 소유합니다. Win32 구현을 링크하면 렌더링 의존성까지 가져오게 됩니다.
+- **효과:** GameWorld 전체로 옮기지 않고 현재 서버에 전투 판정을 통합했습니다. 기존 로컬 Bomb 함수 본문은 유지합니다.
+- **주의:** 순수 서버 규칙과 로컬 규칙은 별도 구현이므로 전투 규칙을 바꿀 때 함께 확인해야 합니다.
+- **통합·후속 작업:** Room, BombRules.h, BombSync.h, `Bomb::ApplyOnlineState`에 반영하며 Player 이동·IceState·Board·수신 스레드를 재사용합니다.
+- **보고서용 설명:** 계획한 GameWorld 전체를 새로 도입하는 대신 기존 Room에 서버 폭탄 상태를 통합했습니다. 작은 표시 어댑터로 서버가 확정한 폭탄을 실제 게임에 그리면서 로컬 게임 경로도 유지했습니다.
 
-### Synchronization packet
+### 동기화 패킷
 
-- Related plan: 3-4, 5-6, 6.
-- Original plan: synchronize authoritative state/events through the planned
-  SC_STATE/SC_EVENT flow.
-- Implementation: append one CS_INPUT placement flag and add SC_BOMB_STATE
-  (17), a complete Bomb list with its own sequence; use protocol 11.
-- Reason: the existing Ice/Forest SC_STATE decoders have fixed payload layouts.
-- Benefit: those layouts and the MapItemSync event format remain compatible
-  within the new build; the Bomb list also defines removal and same-cell IDs.
-- Caution: protocol 10 binaries cannot participate. This is a Bomb snapshot,
-  not reconnect support or full-world resynchronization.
-- Integration/follow-up: Protocol/Packet, server, console client, GUI and tests
-  must be rebuilt together. Future world snapshots must include Bombs explicitly.
-- Report text: A dedicated Bomb-state packet preserves the existing Ice/Forest
-  state formats. Match identity and an independent Bomb sequence keep Bomb
-  replacement and removal distinct from Player movement ticks.
+- **관련 계획:** 3-4, 5-6, 6
+- **원래 계획:** SC_STATE/SC_EVENT 흐름으로 서버 확정 상태·이벤트를 동기화합니다.
+- **구현:** CS_INPUT에 설치 플래그 하나를 덧붙이고 독립 순번이 있는 전체 폭탄 목록 `SC_BOMB_STATE`(17)를 추가했습니다. 도입 버전은 프로토콜 11입니다.
+- **이유:** 기존 Ice·Forest SC_STATE 디코더는 고정 페이로드 형식을 사용합니다.
+- **효과:** 새 빌드 안에서 기존 형식과 MapItemSync 이벤트를 유지하며 폭탄 목록으로 제거·같은 칸의 새 ID도 구분합니다.
+- **주의:** 당시 프로토콜 10 실행 파일은 참가할 수 없었습니다. 이 기능은 폭탄 스냅샷이며 재접속·전체 월드 재동기화 기능은 아니었습니다.
+- **통합·후속 작업:** Protocol/Packet·서버·콘솔·GUI·테스트를 함께 다시 빌드해야 합니다. 이후 전체 월드 스냅샷에도 폭탄을 명시적으로 포함해야 합니다.
+- **보고서용 설명:** 전용 폭탄 상태 패킷으로 기존 Ice·Forest 상태 형식을 보존했습니다. 경기 ID와 독립 폭탄 순번으로 폭탄 교체·제거를 Player 이동 틱과 분리했습니다.
 
-### Concrete server timing
+### 서버 시간 처리
 
-- Related plan: 5-3, 5-5, 7.
-- Original plan: move combat decisions to server updates; the old local Bomb
-  implementation uses a 50 ms callback counter.
-- Implementation: the existing 20 ms scheduler checks steady_clock deadlines,
-  with a 1050 ms fuse and a further 550 ms blast lifetime.
-- Reason: callback counts depend on scheduling and paint load. Absolute server
-  deadlines preserve the nominal local durations independently of the clients.
-- Benefit: both clients display the same server transition and damage result.
-- Caution: a stall spanning the complete blast lifetime resolves Board changes
-  but does not apply historical damage to current Player positions.
-- Integration/follow-up: only Room and Bomb rules decide time; the client uses
-  supplied display frames. Receive/UI queues remain; no TCP_NODELAY, event wake,
-  batching or prediction changes are included. Multi-PC timing is tested later.
-- Report text: Server updates now check real elapsed deadlines rather than
-  replaying local timer counts. This implements the planned server authority
-  while preserving the local Bomb's nominal fuse and blast durations.
+- **관련 계획:** 5-3, 5-5, 7
+- **원래 계획:** 50ms 콜백 횟수를 사용하는 기존 로컬 Bomb의 전투 판정을 서버 갱신으로 옮깁니다.
+- **구현:** 기존 20ms 스케줄러가 `steady_clock` 기한을 검사합니다. 도화선은 1050ms, 이후 폭발 수명은 550ms입니다.
+- **이유:** 콜백 횟수는 스케줄링·그리기 부하에 영향을 받습니다. 절대 기한으로 클라이언트와 무관하게 기존 명목 시간을 유지합니다.
+- **효과:** 두 클라이언트는 같은 서버 상태 전이와 피해 결과를 표시합니다.
+- **주의:** 폭발 전체 수명보다 긴 정지에서는 Board 변경을 처리하되 현재 Player 위치에 과거 피해를 적용하지 않습니다.
+- **통합·후속 작업:** 시간 판정은 Room·Bomb 규칙만 수행하고 클라이언트는 전달된 표시 프레임을 사용합니다. 수신/UI 큐를 유지했습니다. 이 날짜의 작업에는 TCP_NODELAY·이벤트 깨우기·일괄 전송·예측 변경이 포함되지 않았으며 여러 PC의 시간 검증은 후속 작업으로 남겼습니다.
+- **보고서용 설명:** 로컬 타이머 횟수를 재현하는 대신 서버 갱신에서 실제 경과 기한을 검사하도록 했습니다. 계획한 서버 판정 구조와 기존 로컬 폭탄의 명목 시간을 함께 유지했습니다.
 
-### Schedule
+### 일정
 
-- Related plan: 8-2.
-- Original plan: Bomb state networking on November 17 and joint testing on
-  November 18.
-- Implementation: actual Player synchronization was completed November 17;
-  Bomb/Ice integration moved to November 18 and the two-PC test to November 19.
-- Reason: actual-game movement synchronization was completed before connecting
-  authoritative Bomb hits and results to that Player state.
-- Benefit: combat integration uses verified Player cells and movement progress.
-- Caution: two-PC latency, simultaneous input and user-perceived timing still
-  need the joint test; the one-PC tests do not establish those results.
-- Integration/follow-up: no packet or code change follows from the schedule.
-  Forest basket/results, City rules, resync and rematches retain their later scope.
-- Report text: Actual-game movement synchronization required November 17.
-  Bomb/Ice integration was completed November 18, with two-PC joint testing
-  rescheduled to November 19.
+- **관련 계획:** 8-2
+- **원래 계획:** 11월 17일 폭탄 상태 네트워크화, 11월 18일 공동 테스트
+- **실제 구현:** 실제 Player 동기화는 11월 17일 완료했고 Bomb/Ice 통합은 11월 18일, 두 PC 테스트는 11월 19일로 이동했습니다.
+- **이유:** 서버 폭탄 피격·결과를 연결하기 전에 실제 게임의 이동 동기화를 먼저 완료했습니다.
+- **효과:** 검증된 Player 칸·이동 진행도에 전투 통합을 연결했습니다.
+- **주의:** 두 PC 지연·동시 입력·체감 시간은 공동 테스트가 필요하며 한 PC 테스트로 입증할 수 없습니다.
+- **통합·후속 작업:** 일정 조정 자체에 따른 패킷·코드 변경은 없습니다. Forest 바구니·결과, City 규칙, 재동기화·재경기는 이후 범위를 유지했습니다.
+- **보고서용 설명:** 실제 게임 이동 동기화에 11월 17일 작업이 필요했습니다. Bomb/Ice 통합을 11월 18일 완료하고 두 PC 공동 테스트는 11월 19일로 조정했습니다.
 
-## Project Progress Report notes: November 19
+## 프로젝트 진행 보고서 참고: 11월 19일
 
-- Related plan: 3-3, 3-5, 6, 8-2.
-- Original plan: each client controls its own Player and sends its own ready
-  status. Each Player owns its color; the host owns map selection. The schedule
-  did not list a separate pass for usability corrections after the joint test.
-- Joint test findings: movement, Bombs, Ice damage and wins/losses worked across
-  two PCs. The lobby check used local positions, online controls differed by
-  slot, draw text was off center, and canceling during Loading cleared both
-  ready flags. A live draw was not confirmed in that joint test.
-- Changes: Left/Right cycle seven colors, and the check follows the local
-  Player's server-confirmed color. Both online slots use WASD/Space. Each online
-  result uses the visible canvas center. Canceling a pending match preserves
-  the other Player's readiness. Color changes clear only the sender's ready
-  flag, and host map changes clear both flags.
-- Reason and benefit: the UI reflects the room state and controls behave the
-  same on either PC, while the server keeps the existing Player/host authority.
-- Caution: C can cancel readiness until the server starts the match. Canceling
-  during Loading invalidates that attempt and both load confirmations. The
-  retained ready flag does not count as confirmation of the next snapshot.
-- Schedule impact: this pass follows the November 19 joint test and precedes
-  Forest/City work. The observed input lag is tracked separately.
-- Report text: The November 19 two-PC test verified core network gameplay.
-  The follow-up standardized online controls, fixed server-confirmed color
-  indication and result alignment, and corrected readiness cancellation before
-  the next theme work.
+- **관련 계획:** 3-3, 3-5, 6, 8-2
+- **원래 계획:** 각 클라이언트가 자신의 Player와 준비 상태를 제어합니다. 색상은 각 Player, 맵 선택은 호스트가 소유합니다. 공동 테스트 후 사용성 수정은 별도 일정으로 잡혀 있지 않았습니다.
+- **공동 테스트 결과:** 두 PC에서 이동·폭탄·Ice 피해·승패가 동작했습니다. 로비 체크 표시는 로컬 위치를 기준으로 했고 온라인 조작은 슬롯별로 달랐으며 무승부 문구가 중앙에서 벗어났습니다. 로딩 중 취소는 두 준비 상태를 모두 해제했습니다. 해당 테스트에서는 실제 무승부를 확인하지 못했습니다.
+- **변경:** 당시 왼쪽/오른쪽 키로 색상 7종을 순환하도록 했으며 체크 표시는 서버가 확인한 자신의 색상을 따르게 했습니다. 두 온라인 슬롯 모두 WASD/Space를 사용하도록 통일했습니다. 결과 문구는 보이는 화면의 중앙을 사용합니다. 대기 경기 취소는 상대 준비를 유지하며, 색상 변경은 자신만, 호스트 맵 변경은 양쪽 준비를 해제합니다. 현재 색상 키는 후속 변경에 따라 A/D입니다.
+- **이유와 효과:** UI가 방 상태를 반영하고 어느 PC에서도 같은 조작을 사용하면서 서버의 기존 Player·호스트 권한을 유지합니다.
+- **주의:** C는 서버가 경기를 시작하기 전까지 준비를 취소할 수 있습니다. 로딩 중 취소는 현재 시도와 양쪽 로딩 확인을 무효화합니다. 유지된 준비 상태가 다음 스냅샷의 로딩 완료를 대신하지는 않습니다.
+- **일정 영향:** 11월 19일 공동 테스트 후 맵별 작업 전에 적용한 수정입니다. 관찰된 입력 지연은 별도로 추적합니다.
+- **보고서용 설명:** 11월 19일 두 PC 테스트에서 핵심 네트워크 플레이를 확인했습니다. 이후 온라인 조작 통일, 서버 확정 색상 표시, 결과 정렬, 준비 취소를 수정하고 다음 맵별 작업으로 넘어갔습니다.
 
-## Forest basic item pickup (November 21 work completed November 23)
+## Forest 기본 아이템 획득 (11월 21일 작업, 11월 23일 완료)
 
-In Forest, the game tick checks both players' last completed cells after each
-movement step. It checks again after Bomb updates for newly exposed or released
-items. P1 is checked first if both reach a cell in the same step. The existing
-CollectBasicItem removes an exposed item and updates the owner's abilities:
-1 increases blast range, 2 increases Bomb limit, and 3 adds 0.1 speed up to 1.5.
+Forest 게임 틱은 각 이동 단계 후 두 플레이어의 마지막 이동 완료 칸을 검사합니다. 폭탄 갱신 후에도 새로 드러나거나 폭탄 점유가 풀린 아이템을 다시 확인합니다. 같은 단계에 둘이 같은 칸에 도착하면 P1부터 검사합니다. 기존 `CollectBasicItem`이 노출 아이템을 제거하고 소유자의 능력치를 갱신합니다. 1번은 폭발 범위, 2번은 폭탄 한도를 늘리고 3번은 속도를 최대 1.5까지 0.1씩 올립니다.
 
-The server uses the existing protocol 12 SC_EVENT kind 2 with the cell, item,
-owner and absolute abilities. Pickups from movement precede later changes to
-Bomb occupancy. Break events retain the pre-pickup item and late pickups follow
-exposure and Bomb release. Both clients apply the event to the Board and to the
-owner's displayed Player. The HUD counts actual removals, including speed
-items at the cap. Duplicate and earlier-match events do not count, and a new
-match starts with zero pickup counts.
+서버는 기존 프로토콜 12의 `SC_EVENT` 종류 2로 칸·아이템·소유자·절대 능력치를 보냅니다. 이동 중 획득 이벤트는 이후 폭탄 점유 변경보다 앞섭니다. 파괴 이벤트는 획득 전 아이템을 유지하며 늦은 획득은 노출·폭탄 점유 해제 뒤에 보냅니다. 두 클라이언트는 이벤트를 Board와 획득한 Player의 표시에 적용합니다.
 
-`build.cmd` runs ForestPickupTests.exe against the production Room and codec
-with deterministic ticks. The live test uses the stock Server.exe, two TCP
-streams and real movement/Bomb inputs to expose and collect map items:
+HUD는 속도 상한에서 얻은 아이템도 실제 제거 횟수로 계산합니다. 중복·이전 경기 이벤트는 집계하지 않고 새 경기는 획득 수 0으로 시작합니다.
+
+`build.cmd`는 실제 Room·코덱을 대상으로 결정적 틱의 `ForestPickupTests.exe`를 실행합니다. 실제 TCP 테스트는 일반 Server.exe·TCP 스트림 둘·실제 이동/폭탄 입력으로 맵 아이템을 노출하고 획득합니다.
 
 ```powershell
 Add-Type -Path NetworkTest/Common/IntegrationTests.cs,NetworkTest/Common/BroadcastIntegrationTests.cs,NetworkTest/Common/ForestPickupIntegrationTests.cs
 [NetworkIntegrationTests]::RunForestPickups((Join-Path (Get-Location) 'NetworkTest/Common/build'))
 ```
 
-### Project Progress Report notes
+### 프로젝트 진행 보고서 참고
 
-- Related plan: 2-6, 2-8, 3-5, 5-5, 5-6, 6, 8-2.
-- The November 21 Forest combat, abilities and apple display work was delayed
-  by a personal schedule. The November 22 shared input queue and November 23
-  Broadcast verification went ahead to keep the team schedule moving.
-- The integrated November 20 work already provides apple/basket display,
-  deposits and results. This follow-up connects only basic pickups and
-  play/display abilities, reusing the existing queues and packet format.
-- The plan describes tree hits producing apples and describes loss from an
-  opponent's Bomb. The existing game awards the Bomb owner directly on a tree
-  hit and clears carried apples on own or opponent hits. Neither rule changed.
-- The event carries changes for a live match. A later recovery snapshot will
-  need the actual accumulated pickup counts to restore the HUD. Those counts
-  cannot be inferred from capped abilities. The November 25 Forest joint test
-  can use the existing protocol 12 binaries rebuilt from this revision.
+- **관련 계획:** 2-6, 2-8, 3-5, 5-5, 5-6, 6, 8-2
+- 11월 21일 Forest 전투·능력치·사과 표시 작업은 개인 일정으로 지연되었습니다. 팀 일정 진행을 위해 11월 22일 공통 입력 큐와 11월 23일 브로드캐스트 검증을 먼저 수행했습니다.
+- 11월 20일 통합 작업에서 사과·바구니 표시·입금·결과를 이미 제공했습니다. 후속 작업은 기존 큐·패킷 형식을 재사용해 기본 아이템 획득과 플레이/표시 능력치를 연결했습니다.
+- 계획은 나무 피격 시 사과 생성과 상대 폭탄 피격 시 상실을 설명합니다. 기존 게임은 나무 피격 시 폭탄 소유자에게 바로 사과를 주고 자신·상대 폭탄 피격 모두 보유 사과를 없앱니다. 이 규칙은 변경하지 않았습니다.
+- 이벤트는 진행 중 경기의 변화를 전달합니다. 이후 복구 스냅샷으로 HUD를 복원하려면 실제 누적 획득 수가 필요하며 상한이 있는 능력치로 역산할 수 없습니다. 당시 11월 25일 Forest 공동 테스트는 해당 소스에서 다시 빌드한 프로토콜 12 실행 파일을 사용할 수 있었습니다.
 
-## City survival clock, train and drops (protocol 16)
+## City 생존 시간·기차·낙하 아이템 (프로토콜 16 도입)
 
-Both players start with 30 seconds. The server starts the clock on match start
-and subtracts whole seconds from its steady-clock elapsed time, even with no
-input. When both reach zero in the same update, it broadcasts a draw and
-stops the match. The client displays the server's numbers.
+두 플레이어는 30초로 시작합니다. 서버는 경기 시작 시 시계를 시작하고 입력이 없어도 `steady_clock`의 경과 시간만큼 정수 초를 차감합니다. 같은 갱신에서 둘 다 0이면 무승부를 보내고 경기를 멈춥니다. 클라이언트는 서버의 수치를 표시합니다.
 
-City SC_SNAPSHOT appends the 37-byte City state (total 1648 payload bytes).
-City SC_STATE and SC_MATCH_END use the same layout: two big-endian uint16
-remaining times in seconds, result (0 playing, 1/2 winner, 3 draw), and a
-big-endian uint16 train step (0 hidden, 1 through 364 active). Six falling
-item records follow, each with big-endian uint16 x and y in logical screen
-pixels and a uint8 item kind (0 inactive, 1–3 basic items, 4 clock).
+City `SC_SNAPSHOT`은 37바이트 City 상태를 덧붙여 총 1648바이트 페이로드를 사용합니다. City `SC_STATE`와 `SC_MATCH_END`는 같은 형식입니다. 빅엔디언 `uint16` 남은 초 2개, 결과 1바이트(0 진행 중, 1/2 승자, 3 무승부), 빅엔디언 `uint16` 기차 단계(0 숨김, 1~364 활성)가 들어갑니다. 이어서 낙하 아이템 6개의 기록을 보냅니다. 각 기록은 논리 화면 픽셀 좌표 x·y 각각 빅엔디언 `uint16`, 아이템 종류 `uint8`(0 비활성, 1~3 기본 아이템, 4 시계)입니다.
 
-The server derives train position from the same match time: it waits 2400 ms
-before each appearance, then traverses the original route from x=-690 to x=1125
-in five-pixel steps every nominal 12 ms. The clients draw the received step
-and stop updating at match end.
+서버는 같은 경기 시간으로 기차 위치를 계산합니다. 등장 전 2400ms를 기다린 뒤 기존 경로 x=-690에서 x=1125까지 명목 12ms마다 5픽셀씩 이동합니다. 클라이언트는 받은 단계를 그리며 경기 종료 후에는 갱신하지 않습니다.
 
-## Exposed item destruction (protocol 15)
+## 노출 아이템 소멸 (프로토콜 15 도입)
 
-A wall-breaking blast reveals its hidden item. The item survives all blasts
-starting in the same server update. Later blasts remove an exposed item on
-the reached tile and send SC_EVENT kind 5 (uint16 cell ID, uint8 item type)
-to both clients. Destroying an item does not award its pickup effect.
+벽을 파괴하는 폭발은 숨은 아이템을 드러냅니다. 같은 서버 갱신에서 시작한 모든 폭발에는 아이템이 살아남습니다. 이후 폭발이 해당 칸에 닿으면 노출 아이템을 제거하고 양쪽에 `SC_EVENT` 종류 5(칸 ID uint16, 아이템 종류 uint8)를 보냅니다. 소멸한 아이템의 획득 효과는 부여하지 않습니다.
 
-## City damage
+## City 피해
 
-The server subtracts five seconds at most once per player per train pass.
-The train rectangle and interpolated player position use the same coordinates
-as the renderer. Each confirmed Bomb hit deducts two seconds. The server
-evaluates the outcome after applying these changes for the current tick.
+기차가 한 번 통과할 때 플레이어별로 최대 한 번 5초를 차감합니다. 기차 사각형과 보간한 Player 위치는 렌더러와 같은 좌표를 사용합니다. 확정 폭탄 피격마다 2초를 차감합니다. 서버는 해당 틱의 변화를 모두 적용한 뒤 결과를 판정합니다.
 
-## City item drops and clocks
+## City 낙하 아이템과 시계
 
-When the train crosses its drop point the server chooses up to six distinct
-empty tiles and sends falling positions. SC_EVENT kind 6 (uint16 cell ID,
-uint8 item kind) places each landed item. The event precedes any pickup on
-the landing tile. Kind 2 also carries City clock pickups (item kind 4);
-these add five seconds to the collector and do not change basic abilities.
-The server resolves all bonuses, elapsed time and damage before deciding
-the outcome of that tick.
+기차가 투하 지점을 지나면 서버가 최대 6개의 서로 다른 빈 칸을 선택하고 낙하 위치를 보냅니다. `SC_EVENT` 종류 6(칸 ID uint16, 아이템 종류 uint8)으로 착지한 아이템을 배치합니다. 착지 이벤트는 같은 칸의 획득보다 먼저 보냅니다.
 
-## City hit effects (protocol 17)
+종류 2는 City 시계 획득(아이템 종류 4)도 전달합니다. 시계는 획득자에게 5초를 더하고 기본 능력치는 바꾸지 않습니다. 서버는 해당 틱의 보너스·경과 시간·피해를 전부 적용한 뒤 결과를 판정합니다.
 
-SC_EVENT kind 7 has seven payload bytes. In order, they carry the kind (7),
-victim Player ID (1 or 2), cause (1 train or 2 Bomb), and a nonzero big-endian
-uint32 sequence. The packet header carries the match ID. The server assigns
-sequences starting at 1 for each match after confirming damage in the existing
-City tick. It omits the effects for a tick that ends the match. Natural time
-decay and the clock bonus still use the normal City state and item updates.
-The other wire layouts stay the same.
+## City 피격 효과 (프로토콜 17 도입)
 
-Both game windows blink only the victim for about 500 ms and use the existing
-Die.wav. Victims in the same receive batch can share one sound on the existing
-PlaySound channel. A pending hit sound gives priority to Bomb placement and
-explosion audio and expires within one second. The client accepts increasing
-hit sequences for the active City match and clears transient effects during
-match transitions. The Console Client validates the event as a transient update.
+`SC_EVENT` 종류 7은 페이로드 7바이트입니다. 종류(7), 피해 플레이어 ID(1/2), 원인(1 기차, 2 폭탄), 0이 아닌 빅엔디언 uint32 순번 순서입니다. 헤더에는 경기 ID를 담습니다. 서버는 기존 City 틱에서 피해를 확정한 뒤 경기마다 1부터 순번을 부여합니다. 경기를 끝내는 틱에는 이 효과를 보내지 않습니다. 자연 시간 감소와 시계 보너스는 일반 City 상태·아이템 갱신을 사용하며 다른 전송 형식은 유지합니다.
 
-### November 28 plan and implementation
+양쪽 창은 피해 플레이어만 약 500ms 깜박이고 기존 `Die.wav`를 사용합니다. 같은 수신 묶음의 피해자들은 기존 `PlaySound` 채널에서 소리 하나를 공유할 수 있습니다. 대기 중인 피격음보다 폭탄 설치·폭발음을 우선하며 피격음 대기는 1초 안에 만료합니다. 클라이언트는 현재 City 경기에서 증가하는 피격 순번만 받아들이고 경기 전환 시 일시 효과를 초기화합니다. 콘솔 클라이언트는 이를 일시적 갱신으로 검증합니다.
 
-- **Related plan sections.** 3-5 action flows, 5-5 server tick and theme rules,
-  5-6 state synchronization, 6 protocol and 8-2 schedule.
-- **Original plan.** Integrate City time, train hit indications and combat.
-- **Implementation.** Reused the team's server logic for City time, train and
-  Bomb damage, drops, clocks and results. Added the server-confirmed hit event
-  and linked it to both clients' rendering and sound. The integration test
-  follow-up also changes online lobby color keys to A/D and displays the
-  existing peer-left message in the title.
-- **Reason.** Time decay, clock pickups and damage can happen in the same
-  update. The explicit cause and victim let the clients show the confirmed
-  hit without guessing from the time total.
-- **Benefit.** Each client uses the same victim and match sequence. The
-  existing snapshot and City state layouts are preserved.
-- **Caution.** Update all three executables together. One City client exited
-  unexpectedly in the November 27 two-PC test. This change fixes a separate
-  GDI defect where WM_PAINT deleted the shared player mask. The previous
-  exit still has no identified cause. Keep the matching executable and PDB
-  if it happens again.
-- **Follow-up.** The November 29 full-state recovery can restore persistent
-  City state without replaying transient hit effects. R rematch consent and
-  Player/Bomb reset are scheduled for November 30. Latency optimization stays
-  in its own task.
+### 11월 28일 계획과 구현
+
+- **관련 계획:** 3-5 동작 흐름, 5-5 서버 틱·맵 규칙, 5-6 상태 동기화, 6 프로토콜, 8-2 일정
+- **원래 계획:** City 시간·기차 피격 표시·전투 통합
+- **구현:** 팀의 기존 City 시간·기차/폭탄 피해·낙하·시계·결과 로직을 재사용했습니다. 서버 확정 피격 이벤트를 추가해 두 클라이언트의 렌더링·소리에 연결했습니다. 후속 통합 테스트 수정으로 온라인 로비 색상 키를 A/D로 바꾸고 기존 상대 이탈 알림을 창 제목에 표시했습니다.
+- **이유:** 시간 감소·시계 획득·피해가 같은 갱신에 발생할 수 있습니다. 원인·피해자를 명시해 시간 합계의 변화로 추측하지 않고 확정된 피격을 보여줍니다.
+- **효과:** 두 클라이언트가 같은 피해자·경기 순번을 사용합니다. 기존 스냅샷과 City 상태 형식은 보존합니다.
+- **주의:** 실행 파일 3개를 함께 갱신해야 합니다. 11월 27일 두 PC 테스트에서 City 클라이언트 하나가 예기치 않게 종료되었습니다. 이번 작업은 별도로 발견한 WM_PAINT의 공유 플레이어 마스크 삭제 GDI 결함을 수정했으며 이전 종료의 원인은 아직 확인되지 않았습니다. 재발 시 실행 파일과 일치하는 PDB를 보관해야 합니다.
+- **후속 작업:** 11월 29일 전체 복구에서는 일시적 피격 효과를 재생하지 않고 City 지속 상태를 복원하도록 계획했습니다. R 재경기 동의와 Player/Bomb 초기화는 11월 30일, 지연 최적화는 별도 작업으로 유지했습니다.

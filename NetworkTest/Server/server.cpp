@@ -124,6 +124,8 @@ struct Client : Session {
     bool readClosed = false;
     Clock::time_point deadline = Clock::now() + std::chrono::seconds(5);
     Clock::time_point nextResync{};
+    Clock::time_point lastHeartbeat = Clock::now();
+    LeaveReason leaveReason = LeaveReason::TransportError;
 };
 
 class Room {
@@ -292,6 +294,7 @@ public:
         if (!client.dead && !client.closing && !client.Queue(type, payload, id)) client.dead = true;
     }
     void Reject(Client& client, ErrorCode error) {
+        client.leaveReason = LeaveReason::ProtocolError;
         Queue(client, PacketType::SC_ERROR, ErrorPayload(error));
         client.closing = true;
         client.deadline = Clock::now() + std::chrono::seconds(2);
@@ -526,6 +529,7 @@ public:
         if (Clock::now() >= loadingDeadline) { Cancel(CancelReason::Timeout); return; }
         if (slots[0]->loaded && slots[1]->loaded) {
             phase = Phase::Playing; // Exactly one transition/broadcast, including duplicate LOADED.
+            slots[0]->lastHeartbeat = slots[1]->lastHeartbeat = Clock::now();
             moveTick = 1;
             gameEpoch = Clock::now();
             nextMoveTick = Clock::now() + std::chrono::milliseconds(kMoveTickMs);
@@ -554,6 +558,15 @@ public:
             unsigned(first), unsigned(second), unsigned(map), unsigned(color1), unsigned(color2), unsigned(host));
     }
     void Handle(Client& client, const Packet& packet) {
+        if (packet.header.packetType == PacketType::CS_HEARTBEAT) {
+            if (!client.playerId || packet.header.matchId || !packet.payload.empty()) {
+                Reject(client, ErrorCode::BadRequest);
+                return;
+            }
+            client.lastHeartbeat = Clock::now();
+            Queue(client, PacketType::SC_HEARTBEAT, {});
+            return;
+        }
         if (packet.header.packetType == PacketType::CS_REMATCH) {
             const auto id = packet.header.matchId;
             if (client.playerId < 1 || client.playerId > 2 ||
@@ -570,8 +583,9 @@ public:
             return;
         }
         if (packet.header.packetType == PacketType::CS_RESYNC) {
+            std::uint32_t appliedTick = 0;
             if (client.playerId < 1 || client.playerId > 2 ||
-                slots[client.playerId - 1] != &client || !packet.payload.empty() ||
+                slots[client.playerId - 1] != &client || !ReadResyncPayload(packet.payload, appliedTick) ||
                 !packet.header.matchId || packet.header.matchId > matchId) {
                 Reject(client, ErrorCode::BadRequest);
                 return;
@@ -579,6 +593,10 @@ public:
             const auto now = Clock::now();
             if (packet.header.matchId != matchId || (phase != Phase::Playing && phase != Phase::Finished) ||
                 now < client.nextResync || fullStateSequence == (std::numeric_limits<std::uint32_t>::max)()) return;
+            if (appliedTick > moveTick) {
+                std::printf("Recovery: player %d reports future tick %u (server %u)\n",
+                    client.playerId, unsigned(appliedTick), unsigned(moveTick));
+            }
             FullState state;
             state.sequence = fullStateSequence + 1;
             state.finished = phase == Phase::Finished;
@@ -706,7 +724,19 @@ public:
                 if (!client.closing) Reject(client, ErrorCode::BadRequest);
             } else {
                 client.readClosed = true;
+                if (!client.closing) client.leaveReason = event.status == IoStatus::Closed ?
+                    LeaveReason::Closed : LeaveReason::TransportError;
                 if (!client.closing || event.status != IoStatus::Closed) client.dead = true;
+            }
+        }
+    }
+    void CheckMatchTimeouts(Clock::time_point now) {
+        if (phase != Phase::Playing) return;
+        for (auto& client : clients) {
+            if (!client->dead && !client->closing && client->playerId &&
+                now - client->lastHeartbeat >= std::chrono::seconds(kMatchTimeoutSeconds)) {
+                client->leaveReason = LeaveReason::Timeout;
+                client->dead = true;
             }
         }
     }
@@ -723,7 +753,7 @@ public:
                 client->playerId = 0;
                 removed = true;
                 std::printf("Player %u disconnected; slot released\n", unsigned(id));
-                Broadcast(PacketType::SC_PEER_LEFT, {id});
+                Broadcast(PacketType::SC_PEER_LEFT, {id, static_cast<std::uint8_t>(client->leaveReason)});
                 BroadcastState();
             }
         } while (removed);
@@ -781,6 +811,7 @@ int main(int argc, char* argv[]) {
                 break;
             }
             room.ConsumeReceived();
+            room.CheckMatchTimeouts(Clock::now());
             for (auto& client : room.clients) {
                 if (!client->dead && FD_ISSET(client->socket, &writable) && !client->Flush())
                     client->dead = true;
@@ -803,7 +834,7 @@ int main(int argc, char* argv[]) {
                 int size = sizeof(peer);
                 SOCKET socket = accept(listener, reinterpret_cast<sockaddr*>(&peer), &size);
                 if (socket != INVALID_SOCKET) {
-                    if (!SetNonblocking(socket)) closesocket(socket);
+                    if (!SetNonblocking(socket) || !SetNoDelay(socket)) closesocket(socket);
                     else {
                         std::unique_ptr<Client> client(new Client(socket, room.nextConnection++, room.receiveEvents));
                         if (room.slots[0] && room.slots[1]) room.Reject(*client, ErrorCode::RoomFull);

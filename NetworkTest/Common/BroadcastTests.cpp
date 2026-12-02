@@ -166,7 +166,7 @@ void ReceiveClosureAndClosing() {
     Append(expected, Wire(PacketType::SC_MATCH_CANCEL, {1}, 17));
     const std::vector<std::uint8_t> lobby{1, 0, 0, 1, 0, 0, 2};
     Append(expected, Wire(PacketType::SC_ROOM_STATE, lobby, 0));
-    Append(expected, Wire(PacketType::SC_PEER_LEFT, {1}, 0));
+    Append(expected, Wire(PacketType::SC_PEER_LEFT, {1, static_cast<std::uint8_t>(LeaveReason::Closed)}, 0));
     Append(expected, Wire(PacketType::SC_ROOM_STATE, lobby, 0));
     Check(scripts[healthy.socket].bytes == expected && scripts[socket].calls == 0,
           "queued disconnect keeps survivor ordering and never flushes dead peer");
@@ -202,6 +202,35 @@ void ReceiveBackpressure() {
     Check(room.receiveEvents.Take().size() == 1, "resumed input preserved exactly once");
     std::puts("PASS: full CRITICAL_SECTION receive queue and blocked producer do not block Broadcast");
 }
+void HeartbeatTimeout() {
+    Room room;
+    auto& silent = AddClient(room, 1);
+    auto& healthy = AddClient(room, 2);
+    room.matchId = 7;
+    const auto now = Clock::now();
+    silent.lastHeartbeat = now - std::chrono::seconds(kMatchTimeoutSeconds);
+    room.CheckMatchTimeouts(now);
+    Check(!silent.dead, "lobby inactivity is not a match timeout");
+    room.phase = Room::Phase::Playing;
+    Packet heartbeat;
+    heartbeat.header.packetType = PacketType::CS_HEARTBEAT;
+    room.Handle(healthy, heartbeat);
+    Check(healthy.Flush() && scripts[healthy.socket].bytes == Wire(PacketType::SC_HEARTBEAT, {}, 0),
+          "valid heartbeat gets a response");
+    scripts[healthy.socket].bytes.clear();
+    room.CheckMatchTimeouts(Clock::now());
+    Check(silent.dead && !healthy.dead && silent.leaveReason == LeaveReason::Timeout,
+          "only the unresponsive player times out");
+    room.RemoveDead();
+    Check(healthy.Flush(), "timeout notification flush");
+    auto expected = Wire(PacketType::SC_MATCH_CANCEL, {1}, 7);
+    const std::vector<std::uint8_t> lobby{1, 0, 0, 1, 0, 0, 2};
+    Append(expected, Wire(PacketType::SC_ROOM_STATE, lobby, 0));
+    Append(expected, Wire(PacketType::SC_PEER_LEFT, {1, 3}, 0));
+    Append(expected, Wire(PacketType::SC_ROOM_STATE, lobby, 0));
+    Check(scripts[healthy.socket].bytes == expected, "timeout reason reaches survivor");
+    std::puts("PASS: heartbeat response, match timeout and departure reason");
+}
 }
 
 int main() {
@@ -220,6 +249,7 @@ int main() {
     FailedSend(0);
     ReceiveClosureAndClosing();
     ReceiveBackpressure();
+    HeartbeatTimeout();
     WSACleanup();
     finished.set_value();
     watchdog.join();

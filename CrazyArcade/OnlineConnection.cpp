@@ -79,7 +79,8 @@ void OnlineConnection::Exchange(const std::string& ip) {
     const auto socket = ::socket(AF_INET, SOCK_STREAM, 0);
     if (socket == INVALID_SOCKET) return;
     Session session(socket);
-    if (!Connect(session, ip, stop_) || !session.Queue(PacketType::CS_HELLO, HelloPayload())) return;
+    if (!SetNoDelay(socket) || !Connect(session, ip, stop_) ||
+        !session.Queue(PacketType::CS_HELLO, HelloPayload())) return;
 
     bool welcomed = false;
     const auto deadline = Clock::now() + std::chrono::seconds(10);
