@@ -3,14 +3,34 @@
 
 namespace network {
 constexpr std::uint16_t kGameVersion = 1;
-constexpr std::uint16_t kProtocolVersion = 19;
+constexpr std::uint16_t kProtocolVersion = 20;
 constexpr int kLoadingTimeoutSeconds = 10;
+constexpr int kHeartbeatIntervalSeconds = 2;
+constexpr int kMatchTimeoutSeconds = 15;
 // Retire whole frames by identity only after extraction; never discard bytes from
 // a partially sent or received TCP frame.
 inline bool IsRetiredMatch(std::uint32_t id, std::uint32_t previous, std::uint32_t current) {
     return id != 0 && (id <= previous || (current != 0 && id < current));
 }
 enum class CancelReason : std::uint8_t { PeerLeft = 1, Timeout = 2, Unready = 3, Rematch = 4 };
+enum class LeaveReason : std::uint8_t { Closed = 1, TransportError = 2, Timeout = 3, ProtocolError = 4 };
+inline bool ValidLeavePayload(const std::vector<std::uint8_t>& payload) {
+    return payload.size() == 2 && payload[0] >= 1 && payload[0] <= 2 &&
+        payload[1] >= 1 && payload[1] <= 4;
+}
+inline std::vector<std::uint8_t> ResyncPayload(std::uint32_t tick) {
+    return {static_cast<std::uint8_t>(tick >> 24), static_cast<std::uint8_t>(tick >> 16),
+        static_cast<std::uint8_t>(tick >> 8), static_cast<std::uint8_t>(tick)};
+}
+inline bool ReadResyncPayload(const std::vector<std::uint8_t>& payload, std::uint32_t& tick) {
+    if (payload.size() != 4) return false;
+    tick = (std::uint32_t(payload[0]) << 24) | (std::uint32_t(payload[1]) << 16) |
+        (std::uint32_t(payload[2]) << 8) | payload[3];
+    return true;
+}
+inline bool HasSequenceGap(std::uint32_t previous, std::uint32_t current) {
+    return current > previous && current - previous > 1;
+}
 enum class ErrorCode : std::uint16_t { RoomFull = 1, BadRequest = 2, VersionMismatch = 3, Timeout = 4,
     SelectionDenied = 5 };
 enum class SelectKind : std::uint8_t { Map = 1, Color = 2 };

@@ -23,13 +23,13 @@ public static partial class NetworkIntegrationTests
             server.Wait("Server listening");
             using (TcpClient first = Connect()) using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 19); Receive(a, 2); Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 19); Receive(b, 2); Receive(b, 3); Receive(a, 3);
+                Send(a, 1, 0, 0, 1, 0, 20); Receive(a, 2); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 20); Receive(b, 2); Receive(b, 3); Receive(a, 3);
                 Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
                 byte[] initialPositions = BroadcastStart(a, b, 1);
                 // Both clients ask at nearly the same time; one does not read immediately.
-                Thread t1 = new Thread(() => Send(a, 18, 1));
-                Thread t2 = new Thread(() => Send(b, 18, 1));
+                Thread t1 = new Thread(() => Send(a, 18, 1, 0, 0, 0, 0));
+                Thread t2 = new Thread(() => Send(b, 18, 1, 0, 0, 0, 0));
                 t1.Start(); t2.Start(); t1.Join(); t2.Join();
                 BroadcastFrame firstState = ReadRecovery(a, false);
                 Thread.Sleep(200);
@@ -59,7 +59,7 @@ public static partial class NetworkIntegrationTests
                         frame.Payload[1] == 1 && frame.Payload[2] == 2) bombHit = true;
                 }
                 Check(lastCity != null, "City time update precedes hit event");
-                Send(a, 18, 1);
+                Send(a, 18, 1, 0, 0, 0, 0);
                 Stopwatch recoveryDeadline = Stopwatch.StartNew();
                 BroadcastFrame afterHit;
                 for (;;) {
@@ -118,10 +118,10 @@ public static partial class NetworkIntegrationTests
             server.Wait("Server listening");
             using (TcpClient first = Connect()) using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 19);
+                Send(a, 1, 0, 0, 1, 0, 20);
                 Check(Receive(a, 2)[0] == 1, "rematch P1 slot");
                 Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 19);
+                Send(b, 1, 0, 0, 1, 0, 20);
                 Check(Receive(b, 2)[0] == 2, "rematch P2 slot");
                 Receive(b, 3); Receive(a, 3);
                 Send(a, 15, 0, 1, 3); Receive(a, 3); Receive(b, 3);
@@ -147,7 +147,7 @@ public static partial class NetworkIntegrationTests
                     var votes = ReadRematchFrame(peer, 21, 1);
                     Check(votes.Length == 2 && votes[0] == 0 && votes[1] == 1, "P2-only consent on both sockets");
                 }
-                Send(b, 18, 1);
+                Send(b, 18, 1, 0, 0, 0, 0);
                 var recovered = ReadRematchFrame(b, 19, 1);
                 Check(recovered[4] == 1, "finished recovery between votes");
                 Send(a, 20, 1);
@@ -164,9 +164,9 @@ public static partial class NetworkIntegrationTests
                       "same TCP streams start a second match with fresh Player positions and empty Bombs");
                 Send(a, 20, 1);
                 Send(a, 12, 1); // Delayed loading and recovery for the retired match.
-                Send(a, 18, 1);
+                Send(a, 18, 1, 0, 0, 0, 0);
                 Send(a, 8, 1, Input(8, uint.MaxValue, true));
-                Send(a, 18, 2);
+                Send(a, 18, 2, 0, 0, 0, 0);
                 var currentRecovery = Receive(a, 19, 2);
                 Check(currentRecovery[4] == 0, "old requests cannot replace current recovery");
                 byte direction = RematchDirection(currentRecovery, restarted, 0);
@@ -255,8 +255,8 @@ public static partial class NetworkIntegrationTests
             using (TcpClient first = Connect())
             using (TcpClient second = Connect()) {
                 NetworkStream a = first.GetStream(), b = second.GetStream();
-                Send(a, 1, 0, 0, 1, 0, 19); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
-                Send(b, 1, 0, 0, 1, 0, 19); Check(Receive(b, 2)[0] == 2, "second slot");
+                Send(a, 1, 0, 0, 1, 0, 20); Check(Receive(a, 2)[0] == 1, "first slot"); Receive(a, 3);
+                Send(b, 1, 0, 0, 1, 0, 20); Check(Receive(b, 2)[0] == 2, "second slot");
                 Receive(b, 3); Receive(a, 3);
                 // Reuse the existing guaranteed City movement lane, independent of random obstacles.
                 Send(a, 15, 0, 1, 2); Receive(a, 3); Receive(b, 3);
@@ -316,7 +316,7 @@ public static partial class NetworkIntegrationTests
                               "Expected exactly one departure cancellation");
                         canceled = true;
                     } else if (frame.Type == 5) {
-                        Check(canceled && !peerLeft && frame.Match == 0 && frame.Payload.Length == 1 &&
+                        Check(canceled && !peerLeft && frame.Match == 0 && frame.Payload.Length == 2 &&
                               frame.Payload[0] == slowId, "Expected departed slot notification");
                         peerLeft = true;
                     } else {
@@ -328,7 +328,7 @@ public static partial class NetworkIntegrationTests
                 }
                 using (TcpClient replacement = Connect()) {
                     NetworkStream fresh = replacement.GetStream();
-                    Send(fresh, 1, 0, 0, 1, 0, 19);
+                    Send(fresh, 1, 0, 0, 1, 0, 20);
                     byte[] welcome = Receive(fresh, 2);
                     Check(welcome.Length == 1 && welcome[0] == slowId, "new connection must reuse free slot");
                     byte[] room = Receive(fresh, 3), peerRoom = Receive(healthy, 3);

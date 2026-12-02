@@ -254,10 +254,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static std::vector<std::uint8_t> roomState;
     static int requestedColor = -1; // Input cursor for presses before the server responds.
     static bool peerLeftNotice = false;
+    static std::wstring cancelNotice;
+    static network::LeaveReason peerLeaveReason = network::LeaveReason::Closed;
     static network::MapItemState onlineMap;
     static network::BombFrame onlineBombFrame;
     static std::uint32_t fullStateSequence = 0;
     static ULONGLONG nextResync = 0;
+    static ULONGLONG nextHeartbeat = 0, lastHeartbeatReply = 0;
+    static bool recoveryPending = false;
+    static bool serverTimedOut = false;
     static std::uint32_t lastCityHit = 0;
     static ULONGLONG cityHitUntil[2]{}, cityHitSoundUntil = 0;
 
@@ -304,6 +309,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             rematchReady[0] = rematchReady[1] = rematchRequested = false;
             inputSequence = playerTick = fullStateSequence = 0;
             nextResync = 0;
+            recoveryPending = false;
             sentDirection = kInputNone;
             walkPreviewDirection = DIR_NONE;
             for (bool& key : keyStates) key = false;
@@ -338,7 +344,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         const auto showLobby = [&] {
             if (roomState.empty()) return;
             const auto title = std::wstring(L"CrazyArcade Online | ") +
-                (peerLeftNotice ? L"상대방이 게임에서 나갔습니다. | " : L"") +
+                cancelNotice +
+                (peerLeftNotice ? (peerLeaveReason == LeaveReason::Timeout ? L"상대방 응답 시간 초과 | " :
+                    peerLeaveReason == LeaveReason::ProtocolError ? L"상대방 프로토콜 오류 | " :
+                    peerLeaveReason == LeaveReason::TransportError ? L"상대방 연결 오류 | " : L"상대방 연결 종료 | ") : L"") +
                 L"P" + std::to_wstring(onlinePlayerId) +
                 L" | " + std::to_wstring(roomState[0]) + L"/2 | map " + std::to_wstring(roomState[3]) +
                 L" | ready " + std::to_wstring(roomState[1]) + L"/" + std::to_wstring(roomState[2]) +
@@ -353,8 +362,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             game_end = true;
             game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
                 onlineMap.stage == 2 ? static_cast<int>(onlineMap.city.result) : static_cast<int>(ice.result);
-            SetWindowText(hWnd, game_winner == 3 ? L"CrazyArcade Online | Draw" :
-                game_winner == 1 ? L"CrazyArcade Online | P1 wins" : L"CrazyArcade Online | P2 wins");
+            const auto cause = onlineMap.stage == 1 ? L"Forest score" :
+                onlineMap.stage == 2 ? L"City time expired" : L"Ice hearts depleted";
+            const auto result = game_winner == 3 ? L"Draw" : game_winner == 1 ? L"P1 wins" : L"P2 wins";
+            const auto title = std::wstring(L"CrazyArcade Online | ") + result + L" | " + cause;
+            SetWindowText(hWnd, title.c_str());
         };
 
         switch (msg) {
@@ -369,7 +381,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_KEYUP: {
             const bool firstKeyDown = msg == WM_KEYDOWN && !(lParam & (1L << 30));
             if (msg == WM_KEYDOWN && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
-                send(PacketType::CS_RESYNC, onlineMatchId, {});
+                send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
                 return 0;
             }
             if (onlinePlaying) {
@@ -409,9 +421,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_TIMER: {
             if (wParam != kOnlineTimer) return 0;
             const auto now = GetTickCount64();
+            if (onlinePlayerId && now >= nextHeartbeat) {
+                send(PacketType::CS_HEARTBEAT, 0, {});
+                nextHeartbeat = now + kHeartbeatIntervalSeconds * 1000;
+            }
+            if (onlinePlaying && lastHeartbeatReply && now - lastHeartbeatReply >= kMatchTimeoutSeconds * 1000) {
+                serverTimedOut = true;
+                onlineConnection->Stop();
+            }
             if (onlineMatchId && (onlinePlaying || game_end) && now >= nextResync) {
-                send(PacketType::CS_RESYNC, onlineMatchId, {});
-                nextResync = now + 3000;
+                send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
+                nextResync = now + (recoveryPending ? 1000 : 3000);
             }
             bool redraw = false, invalid = false;
             for (const auto& packet : onlineConnection->TakeReceived()) {
@@ -419,6 +439,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 const auto& payload = packet.payload;
                 if (IsRetiredMatch(id, previousMatchId, onlineMatchId)) continue;
                 switch (packet.header.packetType) {
+                case PacketType::SC_HEARTBEAT:
+                    invalid = id || !onlinePlayerId || !payload.empty();
+                    if (!invalid) lastHeartbeatReply = now;
+                    break;
                 case PacketType::SC_WELCOME:
                     invalid = id || onlinePlayerId || payload.size() != 1 || payload[0] < 1 || payload[0] > 2;
                     if (!invalid) {
@@ -431,7 +455,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     invalid = id || !onlinePlayerId || !ValidRoomStatePayload(payload);
                     if (!invalid) {
                         roomState = payload;
-                        if (roomState[0] == 2) peerLeftNotice = false;
+                        if (roomState[0] == 2 && peerLeftNotice) { peerLeftNotice = false; cancelNotice.clear(); }
                         if (!onlineMatchId) {
                             showLobby();
                             redraw = true;
@@ -444,6 +468,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (invalid) break;
                     clearOnlineDisplay();
                     peerLeftNotice = false;
+                    cancelNotice.clear();
                     onlineMatchId = id;
                     requestedColor = -1;
                     for (int y = 0; y < MAP_TILES; ++y)
@@ -470,6 +495,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     invalid = !onlineMatchId || id != onlineMatchId || onlinePlaying || !payload.empty();
                     if (!invalid) {
                         onlinePlaying = true;
+                        lastHeartbeatReply = now;
                         for (bool& key : keyStates) key = false;
                     }
                     break;
@@ -493,6 +519,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     BombFrame frame;
                     invalid = !onlineMatchId || id != onlineMatchId || !ReadBombState(payload, frame);
                     if (invalid || frame.sequence <= onlineBombFrame.sequence) break;
+                    if (HasSequenceGap(onlineBombFrame.sequence, frame.sequence)) {
+                        recoveryPending = true;
+                        send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
+                        nextResync = now + 1000;
+                    }
                     bool placed = false, exploded = false;
                     for (const auto& view : frame.bombs) {
                         const auto previous = std::find_if(onlineBombFrame.bombs.begin(), onlineBombFrame.bombs.end(),
@@ -528,6 +559,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     if ((game_end && !state.finished) ||
                         !IsNewFullState(state, fullStateSequence, playerTick, onlineBombFrame.sequence)) break;
                     fullStateSequence = state.sequence;
+                    recoveryPending = false;
                     onlineMap = state.map;
                     playerTick = state.players.tick;
                     applyOnlinePlayers(state.players);
@@ -578,6 +610,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 case PacketType::SC_MATCH_CANCEL:
                     invalid = !onlineMatchId || id != onlineMatchId || !ValidCancelPayload(payload);
                     if (!invalid) {
+                        const auto reason = static_cast<CancelReason>(payload[0]);
+                        cancelNotice = reason == CancelReason::Timeout ? L"경기 준비 시간 초과 | " :
+                            reason == CancelReason::Unready ? L"준비 취소로 경기 중단 | " :
+                            reason == CancelReason::Rematch ? L"재경기 준비 | " : L"상대 이탈로 경기 중단 | ";
                         clearOnlineDisplay();
                         onlineMap = MapItemState{};
                         previousMatchId = onlineMatchId;
@@ -588,10 +624,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     }
                     break;
                 case PacketType::SC_PEER_LEFT:
-                    invalid = id || !onlinePlayerId || payload.size() != 1 || payload[0] < 1 ||
-                        payload[0] > 2 || payload[0] == onlinePlayerId;
+                    invalid = id || !onlinePlayerId || !ValidLeavePayload(payload) || payload[0] == onlinePlayerId;
                     if (!invalid) {
                         peerLeftNotice = true;
+                        peerLeaveReason = static_cast<LeaveReason>(payload[1]);
                         clearCityHits();
                         redraw |= walkPreviewDirection != DIR_NONE;
                         walkPreviewDirection = DIR_NONE;
@@ -678,6 +714,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 KillTimer(hWnd, kOnlineTimer);
                 if (invalid) SetWindowText(hWnd, L"CrazyArcade Online | Invalid server state");
                 else if (!onlinePlayerId) SetWindowText(hWnd, L"CrazyArcade Online | Cannot connect (check IPv4, port and protocol)");
+                else if (serverTimedOut) SetWindowText(hWnd, L"CrazyArcade Online | Server response timeout");
                 else SetWindowText(hWnd, L"CrazyArcade Online | Disconnected");
                 redraw = true;
             }

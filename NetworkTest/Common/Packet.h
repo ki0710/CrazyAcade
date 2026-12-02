@@ -32,7 +32,9 @@ enum class PacketType : std::uint16_t {
     CS_RESYNC = 18,
     SC_FULL_STATE = 19,
     CS_REMATCH = 20,
-    SC_REMATCH_STATE = 21
+    SC_REMATCH_STATE = 21,
+    CS_HEARTBEAT = 22,
+    SC_HEARTBEAT = 23
 };
 
 // Host-order values only. Never transmit sizeof(PacketHeader) bytes.

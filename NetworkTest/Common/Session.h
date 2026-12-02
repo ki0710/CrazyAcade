@@ -1,5 +1,6 @@
 #pragma once
 #include "SocketUtils.h"
+#include <ws2tcpip.h>
 #include <deque>
 
 namespace network {
@@ -35,5 +36,10 @@ private:
 inline bool SetNonblocking(SOCKET socket) {
     u_long enabled = 1;
     return ioctlsocket(socket, FIONBIO, &enabled) == 0;
+}
+inline bool SetNoDelay(SOCKET socket) {
+    const BOOL enabled = TRUE;
+    return setsockopt(socket, IPPROTO_TCP, TCP_NODELAY,
+        reinterpret_cast<const char*>(&enabled), sizeof(enabled)) == 0;
 }
 } // namespace network

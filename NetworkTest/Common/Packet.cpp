@@ -36,7 +36,9 @@ bool IsValidPacketType(PacketType type) {
     case PacketType::CS_RESYNC:
     case PacketType::SC_FULL_STATE:
     case PacketType::CS_REMATCH:
-    case PacketType::SC_REMATCH_STATE: return true;
+    case PacketType::SC_REMATCH_STATE:
+    case PacketType::CS_HEARTBEAT:
+    case PacketType::SC_HEARTBEAT: return true;
     default: return false;
     }
 }
