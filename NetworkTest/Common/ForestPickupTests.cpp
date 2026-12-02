@@ -754,6 +754,9 @@ void RematchWorldReset() {
         room.lastCitySecond = room.lastCityDropPass = room.cityDropStartedAt = 6;
         room.lastCityTrainHitPass[0] = 2;
         room.cityDropTargets[0] = {5, 7};
+        room.moveTick = 99;
+        room.gameEpoch = room.nextMoveTick = room.loadingDeadline = Clock::now();
+        for (auto* slot : room.slots) slot->nextResync = Clock::now() + std::chrono::seconds(10);
 
         const auto vote = Request(PacketType::CS_REMATCH, room.matchId);
         for (auto* slot : room.slots) room.Handle(*slot, vote);
@@ -769,6 +772,9 @@ void RematchWorldReset() {
               world.city.result == CityResult::Playing && world.city.trainStep == 0 &&
               world.city.fallingItems[0].item == 0 && !room.lastCitySecond &&
               !room.lastCityDropPass && !room.cityDropStartedAt && !room.lastCityTrainHitPass[0] &&
+              room.moveTick == 0 && room.gameEpoch == Clock::time_point{} &&
+              room.nextMoveTick == Clock::time_point{} && room.loadingDeadline == Clock::time_point{} &&
+              room.slots[0]->nextResync == Clock::time_point{} && room.slots[1]->nextResync == Clock::time_point{} &&
               room.cityDropTargets[0].x == 0 && room.cityDropTargets[0].y == 0,
               "rematch lobby retires the entire old world and preserves the map selection");
 
@@ -789,6 +795,49 @@ void RematchWorldReset() {
               "repeated rematch snapshots contain only the selected map's fresh world");
     }
     std::puts("PASS: repeated Forest/Ice/City rematches clear board, objectives, train and drops");
+}
+
+void DelayedMatchFrames() {
+    TestRoom test;
+    auto& room = test.room;
+    auto& client = *room.slots[0];
+    room.phase = Room::Phase::Lobby;
+    room.matchId = 2;
+    // Simulate complete frames already waiting in the receive queue, including
+    // requests arriving between cancellation and the next loading phase.
+    for (const auto& packet : {Request(PacketType::CS_INPUT, 2, InputPayload(kInputRight, 99, true)),
+                               Request(PacketType::CS_LOADED, 2), Request(PacketType::CS_RESYNC, 2),
+                               Request(PacketType::CS_REMATCH, 2)})
+        room.Handle(client, packet);
+    Check(!client.closing && !client.loaded && room.pendingBombs.empty() && test.TakeBroadcast().empty(),
+          "retired requests are harmless in the lobby");
+    room.phase = Room::Phase::Playing;
+    room.matchId = 3;
+    for (const auto& packet : {Request(PacketType::CS_INPUT, 2, InputPayload(kInputRight, 99, true)),
+                               Request(PacketType::CS_LOADED, 2), Request(PacketType::CS_RESYNC, 2),
+                               Request(PacketType::CS_REMATCH, 2)})
+        room.Handle(client, packet);
+    Check(!client.closing && !client.loaded && room.pendingBombs.empty() &&
+          room.players[0].lastSequence == 0 && test.TakeBroadcast().empty(),
+          "retired requests do not affect a new match or consume its input sequence");
+    Match match;
+    match.previous = 2;
+    int playerId = 1;
+    bool rejected = false;
+    MapItemState map;
+    for (auto type : {PacketType::SC_PLAYER_STATE, PacketType::SC_BOMB_STATE,
+                      PacketType::SC_EVENT, PacketType::SC_STATE, PacketType::SC_MATCH_END,
+                      PacketType::SC_FULL_STATE, PacketType::SC_MATCH_START, PacketType::SC_MATCH_CANCEL}) {
+        const auto delayed = Request(type, 2, {255});
+        Check(Handle(delayed, playerId, rejected, map, match), "old frame ignored in lobby");
+        match.id = 3;
+        Check(Handle(delayed, playerId, rejected, map, match) && match.id == 3,
+              "old frame ignored during new match");
+        match.id = 0;
+    }
+    Check(!IsRetiredMatch(0, 2, 3) && !IsRetiredMatch(3, 2, 3) && IsRetiredMatch(2, 2, 3),
+          "lobby and current match IDs remain available");
+    std::puts("PASS: delayed match requests and client events cannot cross match boundaries");
 }
 
 void RematchInvalidAndDeparture() {
@@ -857,6 +906,7 @@ int main() {
     RematchReset(0);
     RematchReset(1);
     RematchWorldReset();
+    DelayedMatchFrames();
     RematchInvalidAndDeparture();
     WSACleanup();
     std::puts("PASS: Forest pickups and combat; City hit events, time, blast and landing order");

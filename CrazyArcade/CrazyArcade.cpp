@@ -378,7 +378,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             for (const auto& packet : onlineConnection->TakeReceived()) {
                 const auto id = packet.header.matchId;
                 const auto& payload = packet.payload;
-                if (id && (id <= previousMatchId || (onlineMatchId && id < onlineMatchId))) continue;
+                if (IsRetiredMatch(id, previousMatchId, onlineMatchId)) continue;
                 switch (packet.header.packetType) {
                 case PacketType::SC_WELCOME:
                     invalid = id || onlinePlayerId || payload.size() != 1 || payload[0] < 1 || payload[0] > 2;
@@ -577,8 +577,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         redraw = true;
                         break;
                     }
-                    if (packet.header.packetType == PacketType::SC_EVENT && id &&
-                        (id <= previousMatchId || (onlineMatchId && id < onlineMatchId))) break;
                     ItemPickup pickup;
                     invalid = !onlineMatchId || id != onlineMatchId || !ApplyMapItemPacket(packet, onlineMap, &pickup);
                     if (!invalid) {

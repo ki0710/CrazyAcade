@@ -148,7 +148,12 @@ public static partial class NetworkIntegrationTests
                 Check(Convert.ToBase64String(BroadcastStart(a, b, 2)) == Convert.ToBase64String(initial),
                       "same TCP streams start a second match with fresh Player positions and empty Bombs");
                 Send(a, 20, 1);
+                Send(a, 12, 1); // Delayed loading and recovery for the retired match.
+                Send(a, 18, 1);
                 Send(a, 8, 1, Input(8, uint.MaxValue, true));
+                Send(a, 18, 2);
+                var currentRecovery = Receive(a, 19, 2);
+                Check(currentRecovery[4] == 0, "old requests cannot replace current recovery");
                 Send(a, 8, 2, Input(8, 1));
                 var moved = ReadSamePlayers(a, b, 2);
                 Check(BroadcastWord(moved, 0) > BroadcastWord(initial, 0), "fresh movement accepted after old input");

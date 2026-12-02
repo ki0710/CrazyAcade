@@ -5,6 +5,11 @@ namespace network {
 constexpr std::uint16_t kGameVersion = 1;
 constexpr std::uint16_t kProtocolVersion = 19;
 constexpr int kLoadingTimeoutSeconds = 10;
+// Retire whole frames by identity only after extraction; never discard bytes from
+// a partially sent or received TCP frame.
+inline bool IsRetiredMatch(std::uint32_t id, std::uint32_t previous, std::uint32_t current) {
+    return id != 0 && (id <= previous || (current != 0 && id < current));
+}
 enum class CancelReason : std::uint8_t { PeerLeft = 1, Timeout = 2, Unready = 3, Rematch = 4 };
 enum class ErrorCode : std::uint16_t { RoomFull = 1, BadRequest = 2, VersionMismatch = 3, Timeout = 4,
     SelectionDenied = 5 };

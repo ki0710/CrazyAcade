@@ -98,6 +98,7 @@ void OnlineConnection::Exchange(const std::string& ip) {
         if (session.WantsWrite()) FD_SET(socket, &writable);
         timeval timeout{0, 20000};
         if (select(0, &readable, &writable, nullptr, &timeout) == SOCKET_ERROR) return;
+        if (stop_.load()) return;
         if (FD_ISSET(socket, &writable) && !session.Flush()) return;
         if (!FD_ISSET(socket, &readable)) continue;
         const auto result = ReceiveOnce(socket, session.received);

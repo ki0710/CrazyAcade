@@ -62,10 +62,12 @@ struct Client : Session {
     Client(SOCKET socket, std::uint64_t id, ReceiveQueue& queue)
         : Session(socket), connection(id), events(queue) {}
     ~Client() {
-        stop.store(true);
-        shutdown(socket, SD_BOTH);
+        RequestStop();
         if (receiver.joinable()) receiver.join();
         // Session closes the socket once, after the receiver has exited.
+    }
+    void RequestStop() {
+        if (!stop.exchange(true)) shutdown(socket, SD_BOTH);
     }
     void StartReceiver() { receiver = std::thread(&Client::Receive, this); }
     void Receive() {
@@ -300,6 +302,10 @@ public:
     }
     void ResetCombat() {
         for (auto& player : players) player = MovingPlayer{};
+        moveTick = 0;
+        nextMoveTick = Clock::time_point{};
+        gameEpoch = Clock::time_point{};
+        loadingDeadline = Clock::time_point{};
         bombs.clear();
         pendingBombs.clear();
         nextBombId = 1;
@@ -325,6 +331,7 @@ public:
             if (!slot) continue;
             if (reason != CancelReason::Unready) slot->ready = false;
             slot->loaded = false;
+            slot->nextResync = Clock::time_point{};
         }
         Broadcast(PacketType::SC_MATCH_CANCEL, {static_cast<std::uint8_t>(reason)}, matchId);
         std::printf("SC_MATCH_CANCEL: match=%u reason=%u\n", unsigned(matchId), unsigned(reason));
@@ -812,7 +819,9 @@ int main(int argc, char* argv[]) {
                 }
             }
         }
-        for (auto& client : room.clients) shutdown(client->socket, SD_BOTH);
+        // Wake every receiver before joining any of them. Client destruction
+        // then joins each thread before Session closes its socket.
+        for (auto& client : room.clients) client->RequestStop();
         // All Session destructors close sockets before WSACleanup.
     }
     closesocket(listener);
