@@ -99,6 +99,20 @@ public static partial class NetworkIntegrationTests
         }
     }
 
+    static byte RematchDirection(byte[] recovery, byte[] positions, byte obstacle) {
+        const int side = 20, snapshotOffset = 31, boardOffset = snapshotOffset + 1, cellBytes = 4;
+        Check(recovery.Length >= boardOffset + side * side * cellBytes && recovery[snapshotOffset] == 3,
+              "expected an Ice board in the recovery snapshot");
+        foreach (byte direction in new byte[] {8, 4, 1, 2}) {
+            int x = positions[4] + (direction == 8 ? 1 : direction == 4 ? -1 : 0);
+            int y = positions[5] + (direction == 2 ? 1 : direction == 1 ? -1 : 0);
+            if (x >= 0 && x < side && y >= 0 && y < side &&
+                recovery[boardOffset + (y * side + x) * cellBytes] == obstacle)
+                return direction;
+        }
+        return 0;
+    }
+
     public static void RunRematch(string directory) {
         using (App server = new App(Path.Combine(directory, "Server.exe"))) {
             server.Wait("Server listening");
@@ -145,7 +159,8 @@ public static partial class NetworkIntegrationTests
                     var room = Receive(peer, 3);
                     CheckRoomState(room, 2, 0, 0, 3, 6, 4, 1);
                 }
-                Check(Convert.ToBase64String(BroadcastStart(a, b, 2)) == Convert.ToBase64String(initial),
+                var restarted = BroadcastStart(a, b, 2);
+                Check(Convert.ToBase64String(restarted) == Convert.ToBase64String(initial),
                       "same TCP streams start a second match with fresh Player positions and empty Bombs");
                 Send(a, 20, 1);
                 Send(a, 12, 1); // Delayed loading and recovery for the retired match.
@@ -154,9 +169,21 @@ public static partial class NetworkIntegrationTests
                 Send(a, 18, 2);
                 var currentRecovery = Receive(a, 19, 2);
                 Check(currentRecovery[4] == 0, "old requests cannot replace current recovery");
-                Send(a, 8, 2, Input(8, 1));
+                byte direction = RematchDirection(currentRecovery, restarted, 0);
+                uint sequence = 1;
+                if (direction == 0) {
+                    // Enclosed Ice spawns can open a breakable neighbor with a fresh Bomb.
+                    direction = RematchDirection(currentRecovery, restarted, 1);
+                    Check(direction != 0, "expected a route or a breakable block beside the Ice spawn");
+                    Send(a, 8, 2, Input(0, sequence++, true));
+                    foreach (NetworkStream peer in new[] {a, b}) ReadRematchFrame(peer, 17, 2, true);
+                    Console.WriteLine("Rematch cleared a breakable block at an enclosed Ice spawn.");
+                }
+                Send(a, 8, 2, Input(direction, sequence));
                 var moved = ReadSamePlayers(a, b, 2);
-                Check(BroadcastWord(moved, 0) > BroadcastWord(initial, 0), "fresh movement accepted after old input");
+                Check(BroadcastWord(moved, 0) > BroadcastWord(restarted, 0) && moved[10] == direction &&
+                      (moved[6] != restarted[4] || moved[7] != restarted[5]) && BroadcastWord(moved, 8) > 0,
+                      "fresh movement accepted after old input");
             }
             server.Stop();
         }
