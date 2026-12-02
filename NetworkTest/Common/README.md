@@ -961,3 +961,41 @@ match transitions. The Console Client validates the event as a transient update.
   City state without replaying transient hit effects. R rematch consent and
   Player/Bomb reset are scheduled for November 30. Latency optimization stays
   in its own task.
+
+## December 2 client and rematch checks
+
+The local Forest result screen now resets both players to their own Forest
+start cells. It uses the same start-cell helper as a new match. The existing
+reset clears the item HUD and carried and deposited apples.
+
+Online WASD shows the start of a walk on the controlling window at the last
+server-confirmed position. The client checks its current Board view before it
+shows the pose. It cancels the pose on release, a blocked direction, a match
+transition, or after 100 ms without confirmed movement. A moving player
+finishes the server-confirmed tile before starting another direction. The
+server still determines positions and collisions, and the peer draws from
+server frames. Input auto-repeat handling, the network worker and the 20 ms
+GUI receive poll retain their existing behavior. This change targets visual
+input response. LAN latency still needs a two-PC measurement.
+
+In a local Release A/B check, the test deliberately delayed the first
+server movement frame. The time from key input to the first captured pose
+changed from a median of 351 ms (308–395 ms) to about 84 ms (59–113 ms), with six
+samples per build across both player slots. The other window still waited
+for the server frame. These are screen-capture measurements from that
+controlled setup.
+
+The TCP rematch test now chooses an open neighbor from the new Ice board in
+the recovery snapshot. If the spawn is enclosed, the test places a fresh
+Bomb to open a breakable neighbor before requesting movement. It still
+requires both sockets to receive matching player updates for the new match.
+Eight stock loopback rematches passed. A separate test server with both
+adjacent routes blocked also passed the Bomb-and-move case.
+
+Three consecutive live City rounds with two Release windows on one PC
+reached matching results and returned to the lobby. The vote row also
+matched in those rounds. The November 27 exit remains unexplained. No
+matching application-error, Windows Error Reporting or hang record was
+found on this PC. Two-PC City stability and perceived input lag still need
+joint verification. Keep the matching executable, PDB and both PCs' logs if
+the exit recurs.
