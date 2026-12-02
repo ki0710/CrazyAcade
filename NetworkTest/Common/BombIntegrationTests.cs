@@ -51,11 +51,16 @@ public static partial class BombIntegrationTests
                     if(data[offset+7]==1)obstacles[cell]=9;
                 }
             } else if(type==7) {
-                Check(data.Length==4 && (data[0]==1 || data[0]==5),"receiver board event");
+                Check((data.Length==4 && (data[0]==1 || data[0]==5)) ||
+                      (data.Length==10 && data[0]==2),"receiver board event");
                 int cell=((data[1]<<8)|data[2])-1;
                 Check(cell>=0 && cell<400,"receiver event cell");
                 if(data[0]==1) {
                     obstacles[cell]=0;items[cell]=data[3];
+                } else if(data[0]==2) {
+                    Check(data[3]>0 && data[3]<=3 && data[3]==items[cell] && obstacles[cell]==0 &&
+                          data[4]>=1 && data[4]<=2,"receiver Ice item pickup");
+                    items[cell]=0;
                 } else {
                     Check(data[3]>0 && data[3]==items[cell] &&
                           (obstacles[cell]==0 || obstacles[cell]==9),"receiver item destruction");
