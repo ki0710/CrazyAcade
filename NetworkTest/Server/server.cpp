@@ -206,7 +206,7 @@ public:
     }
 
     bool CollectItems(std::vector<std::vector<std::uint8_t>>& events) {
-        if (phase != Phase::Playing || mapItems.stage == 3) return false;
+        if (phase != Phase::Playing) return false;
         bool timeChanged = false;
         for (int i = 0; i < 2; ++i) {
             const auto& cell = players[i].position.cell;

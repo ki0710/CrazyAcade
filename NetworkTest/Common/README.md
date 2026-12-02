@@ -353,7 +353,7 @@ is ignored). Placement uses the server's
 last completed tile, preserves the current direction, and is blocked by
 occupied cells and the owner's active Bomb limit (including visible blasts).
 Bombs, obstacle changes and Ice damage/results now come from the server.
-Online basic-item pickup is available in Forest and City. Vote with R on the
+Online basic-item pickup and HUD synchronization are available in Forest, City, and Ice. Vote with R on the
 result screen to play another match on the same connection.
 
 ## Console movement diagnostic

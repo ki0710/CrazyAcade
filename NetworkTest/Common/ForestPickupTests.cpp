@@ -388,6 +388,49 @@ void CityLandingAtBlast() {
     }
 }
 
+void IceBasicPickups() {
+    TestRoom test;
+    auto& room = test.room;
+    room.mapItems.stage = 3;
+    test.Apply(test.Tick(kMoveTickMs)); // Consume the initial empty Bomb frame.
+    test.MoveTo(1, 2, 6);
+    for (int item : {1, 2, 3}) room.mapItems.board[6][item + 1].item = item;
+    test.CopyInitialState();
+
+    for (int item : {1, 2, 3}) {
+        test.MoveTo(0, item + 1, 6);
+        if (item == 1) test.MoveTo(1, item + 1, 6);
+        const auto frames = test.Tick((item + 1) * kMoveTickMs);
+        Check(frames.size() == 1 && frames[0].header.packetType == PacketType::SC_EVENT &&
+              frames[0].payload[0] == 2, "Ice sends one item pickup for both receivers");
+        test.Apply(frames);
+        test.Apply(frames); // Applying the same delivery again must not increase HUD counts.
+        for (int i = 0; i < 2; ++i)
+            Check(test.views[i].board[6][item + 1].item == 0 &&
+                  test.counts[i][0][item - 1] == 1 && test.counts[i][1][item - 1] == 0,
+                  "both Ice views show one pickup by the first player");
+    }
+    for (const auto& view : test.views)
+        Check(view.abilities[0].blastRange == 2 && view.abilities[0].bombLimit == 3 &&
+              view.abilities[0].speed == 1.1f && view.ice.hearts[0] == 3,
+              "Ice pickups update all three abilities without changing hearts");
+    Packet request;
+    request.header.packetType = PacketType::CS_RESYNC;
+    request.header.matchId = room.matchId;
+    auto* client = room.slots[0];
+    room.Handle(*client, request);
+    Check(client->Flush(), "flush Ice recovery");
+    const auto response = TakeWire(wireBySocket[client->socket]);
+    FullState recovered;
+    Check(response.size() == 1 && response[0].header.packetType == PacketType::SC_FULL_STATE &&
+          ReadFullState(response[0].payload, recovered) &&
+          recovered.pickupCounts[0][0] == 1 && recovered.pickupCounts[0][1] == 1 &&
+          recovered.pickupCounts[0][2] == 1 && recovered.map.abilities[0].blastRange == 2 &&
+          recovered.map.abilities[0].bombLimit == 3 && recovered.map.abilities[0].speed == 1.1f,
+          "Ice recovery sends the current abilities and HUD counts");
+    std::puts("PASS: Ice basic pickup contest, ability and HUD sync, duplicate and recovery");
+}
+
 void ContestAndPlacement() {
     TestRoom test;
     auto& room = test.room;
@@ -901,6 +944,7 @@ int main() {
     CityLandingAtBlast();
     ContestAndPlacement();
     CatchUpAndAbilities();
+    IceBasicPickups();
     ForestCombatAndFinish();
     FullRecovery();
     RematchReset(0);
