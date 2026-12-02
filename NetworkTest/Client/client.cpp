@@ -43,8 +43,7 @@ bool Handle(const Packet& packet, int& playerId, bool& rejected, MapItemState& m
         type == PacketType::SC_PLAYER_STATE || type == PacketType::SC_BOMB_STATE ||
         type == PacketType::SC_FULL_STATE || type == PacketType::SC_REMATCH_STATE;
     if (gamePacket ? packet.header.matchId == 0 : packet.header.matchId != 0) return false;
-    if (gamePacket && (packet.header.matchId <= match.previous ||
-        (match.id && packet.header.matchId < match.id))) return true;
+    if (gamePacket && IsRetiredMatch(packet.header.matchId, match.previous, match.id)) return true;
     const auto& payload = packet.payload;
     switch (packet.header.packetType) {
     case PacketType::SC_WELCOME:
