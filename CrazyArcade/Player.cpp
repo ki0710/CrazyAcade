@@ -326,8 +326,8 @@ void DrawGrid_City(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES]
 
    
     // 1. 기존 클리핑 영역 설정
-    SaveDC(hdc); // 현재 DC 상태 저장 (복원 시 필요)
-    IntersectClipRect(hdc, boardRect.left, boardRect.top, boardRect.right, boardRect.bottom);
+    const int savedDc = SaveDC(hdc);
+    if (savedDc) IntersectClipRect(hdc, boardRect.left, boardRect.top, boardRect.right, boardRect.bottom);
 
     // 2. 특정 영역 내에서만 그리기
    
@@ -370,7 +370,7 @@ void DrawGrid_City(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES]
                 }
             }
             if(i==10&&j==0) draw_train(hdc, train);
-            if (board[i][j].item >= 1 && board[i][j].obstacle == 0) {
+            if (board[i][j].item >= 1 && board[i][j].item <= kCityClockItem && board[i][j].obstacle == 0) {
                 SelectObject(itemDC, itemBitmap[board[i][j].item - 1]);
 				if (board[i][j].item == 4) // 시계 아이템
 					TransparentBlt(hdc, GetBoardScreenPosition(j, i).x - MAP_TILES, GetBoardScreenPosition(j, i).y - MAP_TILES - 10, 2 * MAP_TILES, 2 * MAP_TILES, itemDC, 0, 0, 40, 46, RGB(255, 0, 255));
@@ -388,10 +388,10 @@ void DrawGrid_City(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES]
             }
         }
     }
-    for (int i = 0;i < 6;++i) {
+    for (int i = 0; i < kCityDropCount; ++i) {
        
       
-        if (train.item[i].is_active) {
+        if (train.item[i].is_active && train.item[i].type >= 1 && train.item[i].type <= kCityClockItem) {
             SelectObject(itemDC, itemBitmap[train.item[i].type-1]);
             if (train.item[i].type == 4) // 시계 아이템
                 TransparentBlt(hdc, train.item[i].pos.x - MAP_TILES, train.item[i].pos.y - MAP_TILES - 10, 2 * MAP_TILES, 2 * MAP_TILES, itemDC, 0, 0, 40, 46, RGB(255, 0, 255));
@@ -413,14 +413,7 @@ void DrawGrid_City(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES]
     DeleteDC(BlinkerDC);
 	SelectObject(itemDC, oldItemBitmap);
 	DeleteDC(itemDC);
-	// 3. 클리핑 영역 복원
-	SelectClipRgn(hdc, NULL); // 클리핑 영역 제거
-	// 4. DC 상태 복원
-
-
-	
-    // 3. DC 상태 복원
-    RestoreDC(hdc, -1); // SaveDC로 저장했던 상태를 복원
+    if (savedDc) RestoreDC(hdc, savedDc);
 }
 
 void DrawGrid_Ice(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES], Player* p1, Player* p2)
@@ -456,8 +449,8 @@ void DrawGrid_Ice(HDC hdc, HINSTANCE g_hInst, Board board[MAP_TILES][MAP_TILES],
     for (int i = 0; i < MAP_TILES; ++i) {
         for (int j = 0; j < MAP_TILES; ++j) {
            
-            if (board[i][j].item >= 1 && board[i][j].obstacle == 0) {
-                oldItemBitmap = (HBITMAP)SelectObject(itemDC, itemBitmap[board[i][j].item - 1]);
+            if (board[i][j].item >= 1 && board[i][j].item <= 3 && board[i][j].obstacle == 0) {
+                SelectObject(itemDC, itemBitmap[board[i][j].item - 1]);
                 TransparentBlt(hdc, GetBoardScreenPosition(j, i).x - MAP_TILES, GetBoardScreenPosition(j, i).y - MAP_TILES - 10, 2 * MAP_TILES, 2 * MAP_TILES, itemDC, 0, 0, 38, 38, RGB(255, 0, 255));
                 SelectObject(itemDC, oldItemBitmap);
             }

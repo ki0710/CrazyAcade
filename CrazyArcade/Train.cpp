@@ -2,6 +2,7 @@
 #include "BoardRender.h"
 #include"ResourceManager.h"
 #include "CityState.h"
+#include "MovementRules.h"
 
 void init_train(Train& train) {
 	train.Pos.left = kCityTrainStartX;
@@ -17,7 +18,7 @@ void init_train(Train& train) {
 	train.is_spawned = false; // 기차가 생성되었는지 여부
 }
 void ApplyOnlineTrain(Train& train, const CityState& city) {
-    train.is_spawned = city.trainStep != 0;
+    train.is_spawned = city.trainStep >= 1 && city.trainStep <= kCityTrainTravelSteps;
     if (train.is_spawned) {
         train.Pos.left = CityTrainLeft(city.trainStep);
         train.Pos.right = train.Pos.left + kCityTrainWidth;
@@ -64,7 +65,9 @@ void draw_train(HDC hdc, Train& train)
 {
 	if (train.is_spawned) {
 		HBITMAP trainBitmap = ResourceManager::GetBitmap(BitmapID::CityTrain);
+		if (!trainBitmap) return;
 		HDC trainDC = CreateCompatibleDC(hdc);
+		if (!trainDC) return;
 		HBITMAP oldTrainBitmap = (HBITMAP)SelectObject(trainDC, trainBitmap);
 		TransparentBlt(hdc, train.Pos.left, train.Pos.top,
 			train.Pos.right - train.Pos.left, train.Pos.bottom - train.Pos.top,
@@ -79,32 +82,37 @@ void draw_train(HDC hdc, Train& train)
 
 void make_item(Train& train, Board board[MAP_TILES][MAP_TILES])
 {
-	if (train.is_spawned) {
-		for (int i = 0;i < 6;++i) {
-			int itemType = rand() % 4 + 1;
-			while (1) {
-				int posX = rand() % MAP_TILES;
-				int posY = rand() % MAP_TILES;
-				if (board[posY][posX].obstacle == 0 && board[posY][posX].item == 0) {
-					train.item[i].on_board_pos.x = posX;
-					train.item[i].on_board_pos.y = posY;
-					train.item[i].pos.x = train.Pos.right - train.Pos.left-250;
-					train.item[i].pos.y = train.Pos.bottom-40;
-					train.item[i].type = itemType;
-					train.item[i].is_active = true;
-					
-					break;
-				}
-			}
-		}
-	}
-	
+    if (!train.is_spawned) return;
+
+    std::vector<GridCell> empty;
+    for (int y = 0; y < MAP_TILES; ++y)
+        for (int x = 0; x < MAP_TILES; ++x)
+            if (board[y][x].obstacle == 0 && board[y][x].item == 0)
+                empty.push_back({x, y});
+
+    for (auto& item : train.item) {
+        item = {};
+        if (empty.empty()) continue;
+        const auto index = rand() % empty.size();
+        const auto cell = empty[index];
+        empty[index] = empty.back();
+        empty.pop_back();
+        item.on_board_pos = {cell.x, cell.y};
+        item.pos = {kCityDropStartX, kCityDropStartY};
+        item.type = rand() % kCityClockItem + 1;
+        item.is_active = true;
+    }
 }
 
 void move_item(Train& train, Board board[MAP_TILES][MAP_TILES])
 {
-	for (int i = 0;i < 6;++i) {
+	for (int i = 0; i < kCityDropCount; ++i) {
 		if (train.item[i].is_active) {
+            const auto cell = train.item[i].on_board_pos;
+            if (!IsMapCell(cell.x, cell.y)) {
+                train.item[i].is_active = false;
+                continue;
+            }
 			POINT& cur = train.item[i].pos;
 			POINT target = GetBoardScreenPosition(train.item[i].on_board_pos.x, train.item[i].on_board_pos.y);
 
