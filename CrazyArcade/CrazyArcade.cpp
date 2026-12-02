@@ -38,6 +38,19 @@ static bool IsMovementKey(WPARAM key) {
 
 static std::unique_ptr<OnlineConnection> onlineConnection;
 constexpr UINT_PTR kOnlineTimer = 3;
+constexpr ULONGLONG kOnlineWalkPreviewMs = 100;
+
+static bool CanPreviewOnlineWalk(const Player& player, int direction,
+                                 const Board board[MAP_TILES][MAP_TILES]) {
+    if (direction == DIR_NONE || player.IsMoving()) return false;
+    const int x = player.GetX() + (direction == DIR_RIGHT) - (direction == DIR_LEFT);
+    const int y = player.GetY() + (direction == DIR_DOWN) - (direction == DIR_UP);
+    return CanMoveTo(x, y, board);
+}
+
+static int FirstOnlineWalkCount(const Player& player) {
+    return (player.GetMoveCount() / 4 + 1) % 4 * 4;
+}
 
 static std::uint8_t MovementMask(int dir) {
     switch (dir) {
@@ -236,6 +249,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static bool onlinePlaying = false;
     static bool rematchReady[2]{}, rematchRequested = false;
     static std::uint8_t sentDirection = network::kInputNone;
+    static int walkPreviewDirection = DIR_NONE;
+    static ULONGLONG walkPreviewUntil = 0;
     static std::vector<std::uint8_t> roomState;
     static int requestedColor = -1; // Input cursor for presses before the server responds.
     static bool peerLeftNotice = false;
@@ -253,6 +268,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 
     if (onlineConnection) {
         using namespace network;
+        Player& localPlayer = onlinePlayerId == 2 ? p2 : p1;
+        const auto applyOnlinePlayers = [&](const PlayerFrame& frame) {
+            const auto& position = frame.players[onlinePlayerId == 2 ? 1 : 0];
+            if (walkPreviewDirection != DIR_NONE &&
+                (position.progress || position.cell.x != localPlayer.GetX() ||
+                 position.cell.y != localPlayer.GetY())) {
+                if (position.facing == MovementMask(walkPreviewDirection) && GetTickCount64() < walkPreviewUntil)
+                    localPlayer.SetMoveCount((FirstOnlineWalkCount(localPlayer) + 15) % 16);
+                walkPreviewDirection = DIR_NONE;
+            }
+            ApplyOnlinePosition(p1, frame.players[0]);
+            ApplyOnlinePosition(p2, frame.players[1]);
+        };
         const auto send = [&](PacketType type, std::uint32_t match, std::vector<std::uint8_t> payload) {
             if (onlineConnection->Send(type, match, std::move(payload))) return true;
             onlineConnection->Stop();
@@ -283,6 +311,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             nextResync = 0;
             recoveryPending = false;
             sentDirection = kInputNone;
+            walkPreviewDirection = DIR_NONE;
             for (bool& key : keyStates) key = false;
             for (int& count : p1_current_item) count = 0;
             for (int& count : p2_current_item) count = 0;
@@ -300,6 +329,15 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             }
             if (send(PacketType::CS_INPUT, onlineMatchId, InputPayload(mask, inputSequence + 1, placeBomb))) {
                 ++inputSequence;
+                if (mask != sentDirection) {
+                    // Show the first step only. Further animation follows authoritative movement.
+                    const int preview = selected_stage && CanPreviewOnlineWalk(localPlayer, direction, board)
+                        ? direction : DIR_NONE;
+                    if (walkPreviewDirection != DIR_NONE || preview != DIR_NONE)
+                        InvalidateRect(hWnd, nullptr, FALSE);
+                    walkPreviewDirection = preview;
+                    walkPreviewUntil = GetTickCount64() + kOnlineWalkPreviewMs;
+                }
                 sentDirection = mask;
             }
         };
@@ -319,6 +357,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         };
         const auto showOnlineResult = [&] {
             clearCityHits();
+            walkPreviewDirection = DIR_NONE;
             onlinePlaying = false;
             game_end = true;
             game_winner = onlineMap.stage == 1 ? onlineMap.forest.winner :
@@ -465,8 +504,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     invalid = !onlinePlaying || id != onlineMatchId || !ReadPlayerState(payload, frame);
                     if (invalid || frame.tick <= playerTick) break;
                     playerTick = frame.tick;
-                    ApplyOnlinePosition(p1, frame.players[0]);
-                    ApplyOnlinePosition(p2, frame.players[1]);
+                    applyOnlinePlayers(frame);
                     if (!selected_stage) {
                         selected_stage = onlineMap.stage;
                         PlaySound(nullptr, nullptr, 0);
@@ -524,8 +562,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     recoveryPending = false;
                     onlineMap = state.map;
                     playerTick = state.players.tick;
-                    ApplyOnlinePosition(p1, state.players.players[0]);
-                    ApplyOnlinePosition(p2, state.players.players[1]);
+                    applyOnlinePlayers(state.players);
                     ApplyOnlineAbilities(p1, onlineMap.abilities[0]);
                     ApplyOnlineAbilities(p2, onlineMap.abilities[1]);
                     for (int i = 0; i < 3; ++i) {
@@ -592,6 +629,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         peerLeftNotice = true;
                         peerLeaveReason = static_cast<LeaveReason>(payload[1]);
                         clearCityHits();
+                        redraw |= walkPreviewDirection != DIR_NONE;
+                        walkPreviewDirection = DIR_NONE;
                         if (!onlineMatchId) showLobby();
                     }
                     break;
@@ -677,6 +716,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 else if (!onlinePlayerId) SetWindowText(hWnd, L"CrazyArcade Online | Cannot connect (check IPv4, port and protocol)");
                 else if (serverTimedOut) SetWindowText(hWnd, L"CrazyArcade Online | Server response timeout");
                 else SetWindowText(hWnd, L"CrazyArcade Online | Disconnected");
+                redraw = true;
+            }
+            if (walkPreviewDirection != DIR_NONE &&
+                (now >= walkPreviewUntil || !CanPreviewOnlineWalk(localPlayer, walkPreviewDirection, board))) {
+                walkPreviewDirection = DIR_NONE;
                 redraw = true;
             }
             for (int i = 0; i < 2; ++i) {
@@ -1179,8 +1223,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				PlaySound(NULL, NULL, NULL);
                 PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Login.wav"), NULL, SND_LOOP | SND_ASYNC);
             if (selected_stage == 1) {
-                p1.Init_Player({ 8, 18 });
-                p1.Init_Player({ 11, 18 });
+                const auto p1_start_point = PlayerStartCell(1, 1);
+                const auto p2_start_point = PlayerStartCell(1, 2);
+                p1.Init_Player({p1_start_point.x, p1_start_point.y});
+                p2.Init_Player({p2_start_point.x, p2_start_point.y});
                 p1Applebox = 0;
                 p2Applebox = 0;
             }
@@ -1272,6 +1318,17 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     DeleteDC(selectStageDC);
                 }
 				else if (selected_stage >= 1) {
+                    Player* displayP1 = &p1;
+                    Player* displayP2 = &p2;
+                    Player walkPreview;
+                    if (onlinePlaying && walkPreviewDirection != DIR_NONE && GetTickCount64() < walkPreviewUntil) {
+                        Player*& localDisplay = onlinePlayerId == 2 ? displayP2 : displayP1;
+                        // The preview only changes the rendered pose, at the confirmed position.
+                        walkPreview = *localDisplay;
+                        walkPreview.SetDir(walkPreviewDirection);
+                        walkPreview.SetMoveCount(FirstOnlineWalkCount(walkPreview));
+                        localDisplay = &walkPreview;
+                    }
                     //공통UI 출력
 
 					//게임 UI 출력
@@ -1327,7 +1384,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         draw_tile_forest(mem);
                         draw_Bomb(mem, g_hInst, p1bombs.data(), static_cast<int>(p1bombs.size()), board);
                         draw_Bomb(mem, g_hInst, p2bombs.data(), static_cast<int>(p2bombs.size()), board);
-                        DrawGrid_Forest(mem, g_hInst, board, &p1, &p2);
+                        DrawGrid_Forest(mem, g_hInst, board, displayP1, displayP2);
                         //p1.Draw_Player(mem, &p1, RGB(255, 0, 255));
                         //p2.Draw_Player(mem, &p2, RGB(0, 255, 255));
                        
@@ -1370,7 +1427,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         draw_tile_city(mem);
                         draw_Bomb(mem, g_hInst, p1bombs.data(), static_cast<int>(p1bombs.size()), board);
                         draw_Bomb(mem, g_hInst, p2bombs.data(), static_cast<int>(p2bombs.size()), board);
-						DrawGrid_City(mem, g_hInst, board, &p1, &p2, train, onlineConnection != nullptr);
+						DrawGrid_City(mem, g_hInst, board, displayP1, displayP2, train, onlineConnection != nullptr);
 
                         //플레이어 시간 출력
 						HBITMAP timeBitmap = ResourceManager::GetBitmap(BitmapID::CityClock);
@@ -1389,7 +1446,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         draw_tile_ice(mem);
                         draw_Bomb(mem, g_hInst, p1bombs.data(), static_cast<int>(p1bombs.size()), board);
                         draw_Bomb(mem, g_hInst, p2bombs.data(), static_cast<int>(p2bombs.size()), board);
-						DrawGrid_Ice(mem, g_hInst, board, &p1, &p2);
+						DrawGrid_Ice(mem, g_hInst, board, displayP1, displayP2);
                         wchar_t positionText[50];
                         swprintf(positionText, 50, L"Y: %d, X: %d", p1.GetY(), p1.GetX());
 

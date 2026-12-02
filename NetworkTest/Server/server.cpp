@@ -208,7 +208,7 @@ public:
     }
 
     bool CollectItems(std::vector<std::vector<std::uint8_t>>& events) {
-        if (phase != Phase::Playing || mapItems.stage == 3) return false;
+        if (phase != Phase::Playing) return false;
         bool timeChanged = false;
         for (int i = 0; i < 2; ++i) {
             const auto& cell = players[i].position.cell;
@@ -267,6 +267,11 @@ public:
             auto& item = city.fallingItems[i];
             if (!item.item) continue;
             const auto tile = cityDropTargets[i];
+            if (!IsMapCell(tile.x, tile.y)) {
+                item = {};
+                changed = true;
+                continue;
+            }
             const auto end = BoardCellCenter(tile.x, tile.y);
             const int dx = end.x - kCityDropStartX, dy = end.y - kCityDropStartY;
             const double distance = std::hypot(dx, dy);
