@@ -265,6 +265,11 @@ public:
             auto& item = city.fallingItems[i];
             if (!item.item) continue;
             const auto tile = cityDropTargets[i];
+            if (!IsMapCell(tile.x, tile.y)) {
+                item = {};
+                changed = true;
+                continue;
+            }
             const auto end = BoardCellCenter(tile.x, tile.y);
             const int dx = end.x - kCityDropStartX, dy = end.y - kCityDropStartY;
             const double distance = std::hypot(dx, dy);

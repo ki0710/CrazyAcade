@@ -353,6 +353,18 @@ void CityDropsAndClock() {
           clockOnly.views[0].city.remaining[0] == 14, "clock pickup and decay without any hit");
 }
 
+void CityInvalidDropTarget() {
+    TestRoom test;
+    auto& room = test.room;
+    room.mapItems.stage = 2;
+    auto& item = room.mapItems.city.fallingItems[0];
+    item = {kCityDropStartX, kCityDropStartY, kCityClockItem};
+    room.cityDropTargets[0] = {MAP_TILES, MAP_TILES};
+    std::vector<std::vector<std::uint8_t>> landings;
+    Check(room.UpdateCityDrops(1000, landings) && item.item == 0 && landings.empty(),
+          "City skips unsafe landing targets without modifying the board");
+}
+
 void CityLandingAtBlast() {
     for (const int explosion : {1980, 2020, 0}) {
         TestRoom test;
@@ -942,6 +954,7 @@ int main() {
     CitySimultaneousHitsAndEnd();
     CityDropsAndClock();
     CityLandingAtBlast();
+    CityInvalidDropTarget();
     ContestAndPlacement();
     CatchUpAndAbilities();
     IceBasicPickups();
