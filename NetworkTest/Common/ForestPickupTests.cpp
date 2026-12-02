@@ -754,6 +754,9 @@ void RematchWorldReset() {
         room.lastCitySecond = room.lastCityDropPass = room.cityDropStartedAt = 6;
         room.lastCityTrainHitPass[0] = 2;
         room.cityDropTargets[0] = {5, 7};
+        room.moveTick = 99;
+        room.gameEpoch = room.nextMoveTick = room.loadingDeadline = Clock::now();
+        for (auto* slot : room.slots) slot->nextResync = Clock::now() + std::chrono::seconds(10);
 
         const auto vote = Request(PacketType::CS_REMATCH, room.matchId);
         for (auto* slot : room.slots) room.Handle(*slot, vote);
@@ -769,6 +772,9 @@ void RematchWorldReset() {
               world.city.result == CityResult::Playing && world.city.trainStep == 0 &&
               world.city.fallingItems[0].item == 0 && !room.lastCitySecond &&
               !room.lastCityDropPass && !room.cityDropStartedAt && !room.lastCityTrainHitPass[0] &&
+              room.moveTick == 0 && room.gameEpoch == Clock::time_point{} &&
+              room.nextMoveTick == Clock::time_point{} && room.loadingDeadline == Clock::time_point{} &&
+              room.slots[0]->nextResync == Clock::time_point{} && room.slots[1]->nextResync == Clock::time_point{} &&
               room.cityDropTargets[0].x == 0 && room.cityDropTargets[0].y == 0,
               "rematch lobby retires the entire old world and preserves the map selection");
 

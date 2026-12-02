@@ -300,6 +300,10 @@ public:
     }
     void ResetCombat() {
         for (auto& player : players) player = MovingPlayer{};
+        moveTick = 0;
+        nextMoveTick = Clock::time_point{};
+        gameEpoch = Clock::time_point{};
+        loadingDeadline = Clock::time_point{};
         bombs.clear();
         pendingBombs.clear();
         nextBombId = 1;
@@ -325,6 +329,7 @@ public:
             if (!slot) continue;
             if (reason != CancelReason::Unready) slot->ready = false;
             slot->loaded = false;
+            slot->nextResync = Clock::time_point{};
         }
         Broadcast(PacketType::SC_MATCH_CANCEL, {static_cast<std::uint8_t>(reason)}, matchId);
         std::printf("SC_MATCH_CANCEL: match=%u reason=%u\n", unsigned(matchId), unsigned(reason));
