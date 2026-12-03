@@ -1187,8 +1187,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     }
     case WM_LBUTTONDOWN: {
-		int pos_x = LOWORD(lParam);
-        if (!game_started && pos_x < 800) {
+        const POINT click{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
+        // These bounds match the buttons in the 1500 x 900 login image.
+        constexpr RECT startButton{270, 620, 448, 798};
+        constexpr RECT exitButton{1052, 620, 1240, 798};
+        if (!game_started && PtInRect(&startButton, click)) {
             ShowWindow(onlineButton, SW_HIDE);
             ShowWindow(onlineStatus, SW_HIDE);
             SetFocus(hWnd);
@@ -1196,7 +1199,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 			PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Menu.wav"), NULL, SND_ASYNC | SND_LOOP);
             game_started = true;
         }
-        else if (!game_started &&pos_x > 800) {
+        else if (!game_started && PtInRect(&exitButton, click)) {
             PostQuitMessage(0);
         }
         InvalidateRect(hWnd, NULL, FALSE);
