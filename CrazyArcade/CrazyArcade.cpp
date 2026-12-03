@@ -37,6 +37,38 @@ static bool IsMovementKey(WPARAM key) {
 }
 
 static std::unique_ptr<OnlineConnection> onlineConnection;
+
+static INT_PTR CALLBACK OnlineConnectDialog(HWND dialog, UINT msg, WPARAM wParam, LPARAM lParam) {
+    switch (msg) {
+    case WM_INITDIALOG: {
+        const auto address = reinterpret_cast<const std::string*>(lParam);
+        SetWindowLongPtr(dialog, DWLP_USER, lParam);
+        SetDlgItemTextA(dialog, IDC_SERVER_ADDRESS, address->c_str());
+        SendDlgItemMessage(dialog, IDC_SERVER_ADDRESS, EM_SETLIMITTEXT, 63, 0);
+        return TRUE;
+    }
+    case WM_COMMAND:
+        if (LOWORD(wParam) == IDOK) {
+            char address[64];
+            if (!GetDlgItemTextA(dialog, IDC_SERVER_ADDRESS, address, sizeof(address))) {
+                MessageBox(dialog, L"서버 IPv4 주소를 입력하세요.", L"온라인 접속", MB_OK | MB_ICONINFORMATION);
+                SetFocus(GetDlgItem(dialog, IDC_SERVER_ADDRESS));
+                return TRUE;
+            }
+            auto savedAddress = reinterpret_cast<std::string*>(GetWindowLongPtr(dialog, DWLP_USER));
+            *savedAddress = address;
+            EndDialog(dialog, IDOK);
+            return TRUE;
+        }
+        if (LOWORD(wParam) == IDCANCEL) {
+            EndDialog(dialog, IDCANCEL);
+            return TRUE;
+        }
+        break;
+    }
+    return FALSE;
+}
+
 constexpr UINT_PTR kOnlineTimer = 3;
 constexpr ULONGLONG kOnlineWalkPreviewMs = 100;
 
@@ -150,15 +182,14 @@ static DWORD lastTime = GetTickCount();  // 시작 시간(ms)
 static int currentFPS = 0;
 LRESULT CALLBACK WndProc(HWND hWnd, UINT iMessage, WPARAM wParam, LPARAM lParam);
 int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _In_ LPSTR lpszCmdParam, _In_ int nCmdShow) {
-    // No arguments keeps the original two-player local game.
     std::istringstream args(lpszCmdParam);
-    std::string mode, ip = "127.0.0.1", extra;
+    std::string mode, ip, extra;
     if (args >> mode) {
+        ip = "127.0.0.1";
         if (mode != "--online" || ((args >> ip) && (args >> extra))) {
             MessageBox(nullptr, L"Usage: CrazyArcade.exe [--online [server IPv4]]", L"CrazyArcade", MB_OK);
             return 1;
         }
-        onlineConnection.reset(new OnlineConnection(ip));
     }
     HWND hWnd;
     MSG Message;
@@ -185,8 +216,8 @@ int WINAPI WinMain(_In_ HINSTANCE hInstance, _In_opt_ HINSTANCE hPrevInstance, _
     //위의 12개의 항목을 다 만들어야 윈도우가 생길거임.
     RegisterClassEx(&WndClass);//만든 윈도우를 레지스터에 등록?하는거라함
 
-    hWnd = CreateWindow(lpszClass, lpszWindowName, WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_VSCROLL | CS_DBLCLKS,
-        0, 0, 1500, 900, NULL, (HMENU)NULL, hInstance, NULL);
+    hWnd = CreateWindow(lpszClass, lpszWindowName, WS_OVERLAPPEDWINDOW | WS_HSCROLL | WS_VSCROLL | WS_CLIPCHILDREN | CS_DBLCLKS,
+        0, 0, 1500, 900, NULL, (HMENU)NULL, hInstance, &ip);
     ShowWindow(hWnd, nCmdShow);
     UpdateWindow(hWnd);
     
@@ -244,6 +275,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 	static int p2_current_item[3] = { 0,0,0 }; 
 
     // Online mode uses this window for input and rendering, without local gameplay timers.
+    static HWND onlineButton = nullptr, onlineStatus = nullptr;
+    static std::string serverAddress;
     static std::uint8_t onlinePlayerId = 0;
     static std::uint32_t onlineMatchId = 0, previousMatchId = 0, inputSequence = 0, playerTick = 0;
     static bool onlinePlaying = false;
@@ -265,6 +298,16 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static bool serverTimedOut = false;
     static std::uint32_t lastCityHit = 0;
     static ULONGLONG cityHitUntil[2]{}, cityHitSoundUntil = 0;
+
+    const auto startOnline = [&] {
+        onlineConnection = std::make_unique<OnlineConnection>(serverAddress);
+        ShowWindow(onlineButton, SW_HIDE);
+        ShowWindow(onlineStatus, SW_HIDE);
+        SetFocus(hWnd);
+        PlaySound(nullptr, nullptr, 0);
+        SetWindowText(hWnd, L"CrazyArcade Online | Connecting...");
+        SetTimer(hWnd, kOnlineTimer, network::kMoveTickMs, nullptr);
+    };
 
     if (onlineConnection) {
         using namespace network;
@@ -370,10 +413,6 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         };
 
         switch (msg) {
-        case WM_CREATE:
-            SetWindowText(hWnd, L"CrazyArcade Online | Connecting...");
-            SetTimer(hWnd, kOnlineTimer, kMoveTickMs, nullptr);
-            return 0;
         case WM_CHAR:
         case WM_LBUTTONDOWN:
             return 0;
@@ -434,6 +473,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 nextResync = now + (recoveryPending ? 1000 : 3000);
             }
             bool redraw = false, invalid = false;
+            std::wstring rejection;
             for (const auto& packet : onlineConnection->TakeReceived()) {
                 const auto id = packet.header.matchId;
                 const auto& payload = packet.payload;
@@ -687,8 +727,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (!id && code == ErrorCode::SelectionDenied) break;
                     if (!id && ErrorText(code)) {
                         const std::string reason = ErrorText(code);
-                        const auto title = L"CrazyArcade Online | " + std::wstring(reason.begin(), reason.end());
-                        SetWindowText(hWnd, title.c_str());
+                        rejection.assign(reason.begin(), reason.end());
                         onlineConnection->Stop();
                     } else {
                         invalid = true;
@@ -699,24 +738,42 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     invalid = true;
                     break;
                 }
-                if (invalid) {
-                    onlineConnection->Stop();
-                    break;
-                }
+                if (invalid || !rejection.empty()) break;
             }
-            if (invalid || onlineConnection->Ended()) {
+            if (invalid || !rejection.empty() || onlineConnection->Ended()) {
+                std::wstring message = L"서버와의 연결이 끊어졌습니다.";
+                if (invalid) message = L"서버 응답을 처리할 수 없습니다.";
+                else if (!rejection.empty()) message = L"서버가 접속을 거부했습니다. (" + rejection + L")";
+                else if (!onlinePlayerId) message = L"서버에 접속할 수 없습니다. IPv4 주소와 서버 실행 상태를 확인하세요.";
+                else if (serverTimedOut) message = L"서버 응답 시간이 초과되었습니다.";
+
+                KillTimer(hWnd, kOnlineTimer);
+                onlineConnection.reset();
                 clearOnlineDisplay();
-                peerLeftNotice = false;
+                if (onlineMatchId) {
+                    ResourceManager::SetBitmap(BitmapID::Player1Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
+                    ResourceManager::SetBitmap(BitmapID::Player2Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
+                }
+                p1.SetColor(0);
+                p2.SetColor(0);
+                onlinePlayerId = 0;
+                onlineMatchId = previousMatchId = 0;
+                nextHeartbeat = lastHeartbeatReply = 0;
+                peerLeftNotice = serverTimedOut = false;
+                requestedColor = -1;
+                roomState.clear();
+                cancelNotice.clear();
                 onlineMap = MapItemState{};
                 onlinePlaying = false;
                 selected_stage = 0;
                 game_started = false;
-                KillTimer(hWnd, kOnlineTimer);
-                if (invalid) SetWindowText(hWnd, L"CrazyArcade Online | Invalid server state");
-                else if (!onlinePlayerId) SetWindowText(hWnd, L"CrazyArcade Online | Cannot connect (check IPv4, port and protocol)");
-                else if (serverTimedOut) SetWindowText(hWnd, L"CrazyArcade Online | Server response timeout");
-                else SetWindowText(hWnd, L"CrazyArcade Online | Disconnected");
-                redraw = true;
+                SetWindowText(hWnd, lpszWindowName);
+                ShowWindow(onlineButton, SW_SHOW);
+                SetWindowText(onlineStatus, message.c_str());
+                ShowWindow(onlineStatus, SW_SHOW);
+                InvalidateRect(hWnd, nullptr, FALSE);
+                PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Login.wav"), NULL, SND_LOOP | SND_ASYNC);
+                return 0;
             }
             if (walkPreviewDirection != DIR_NONE &&
                 (now >= walkPreviewUntil || !CanPreviewOnlineWalk(localPlayer, walkPreviewDirection, board))) {
@@ -749,13 +806,39 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
 
     switch (msg) {
-    case WM_CREATE:
+    case WM_CREATE: {
+        onlineButton = CreateWindowW(L"BUTTON", L"온라인 접속", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON,
+            24, 12, 220, 42, hWnd, reinterpret_cast<HMENU>(IDC_ONLINE_CONNECT), g_hInst, nullptr);
+        onlineStatus = CreateWindowW(L"STATIC", nullptr, WS_CHILD | SS_LEFT | SS_NOPREFIX,
+            24, 12, 220, 48, hWnd, reinterpret_cast<HMENU>(IDC_ONLINE_STATUS), g_hInst, nullptr);
+        const auto font = reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT));
+        SendMessage(onlineButton, WM_SETFONT, font, FALSE);
+        SendMessage(onlineStatus, WM_SETFONT, font, FALSE);
         p1_check_color_pos = 270;
         p2_check_color_pos = 270;
         p1.SetColor(0);
 		p2.SetColor(0);
-        //로그인 사운드 재생
-        PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Login.wav"), NULL, SND_LOOP | SND_ASYNC);
+        const auto create = reinterpret_cast<const CREATESTRUCT*>(lParam);
+        serverAddress = *static_cast<const std::string*>(create->lpCreateParams);
+        if (!serverAddress.empty()) startOnline();
+        else PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Login.wav"), NULL, SND_LOOP | SND_ASYNC);
+        return 0;
+    }
+    case WM_SIZE: {
+        const int top = (std::max)(12, (std::min)(690, HIWORD(lParam) - 58));
+        SetWindowPos(onlineButton, nullptr, 24, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        const int statusWidth = (std::max)(0, (std::min)(220, LOWORD(lParam) - 48));
+        SetWindowPos(onlineStatus, nullptr, 24, (std::max)(0, top - 54), statusWidth, 48, SWP_NOZORDER | SWP_NOACTIVATE);
+        break;
+    }
+    case WM_COMMAND:
+        if (!game_started && LOWORD(wParam) == IDC_ONLINE_CONNECT && HIWORD(wParam) == BN_CLICKED) {
+            if (DialogBoxParam(g_hInst, MAKEINTRESOURCE(IDD_ONLINE_CONNECT), hWnd, OnlineConnectDialog,
+                reinterpret_cast<LPARAM>(&serverAddress)) == IDOK) {
+                startOnline();
+            }
+            return 0;
+        }
         
         break;
     case WM_KEYDOWN:
@@ -1101,6 +1184,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     case WM_LBUTTONDOWN: {
 		int pos_x = LOWORD(lParam);
         if (!game_started && pos_x < 800) {
+            ShowWindow(onlineButton, SW_HIDE);
+            ShowWindow(onlineStatus, SW_HIDE);
+            SetFocus(hWnd);
             PlaySound(NULL, NULL, NULL);
 			PlaySound(TEXT("..\\..\\CrazyArcade\\Resource\\Sound\\Menu.wav"), NULL, SND_ASYNC | SND_LOOP);
             game_started = true;
@@ -1113,7 +1199,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     }
     case WM_CHAR:
        
-        if (selected_stage == 0) {
+        if (game_started && selected_stage == 0) {
             if (wParam == '1') {
                 selected_stage = 1;
                 PlaySound(NULL, NULL, NULL);
@@ -1234,6 +1320,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             p1bombs;
             p2bombs;
             game_started = false;
+            ShowWindow(onlineButton, SW_SHOW);
             game_end = false;
             game_winner = 0;
             p1_check_color_pos = 270;

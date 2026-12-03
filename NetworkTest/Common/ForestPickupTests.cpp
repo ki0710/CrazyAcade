@@ -429,6 +429,7 @@ void IceBasicPickups() {
     Packet request;
     request.header.packetType = PacketType::CS_RESYNC;
     request.header.matchId = room.matchId;
+    request.payload = ResyncPayload(0);
     auto* client = room.slots[0];
     room.Handle(*client, request);
     Check(client->Flush(), "flush Ice recovery");

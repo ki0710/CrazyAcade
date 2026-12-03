@@ -56,14 +56,18 @@
 #define IDB_BITMAP_BLINKER_ON           172
 
 #define IDB_BITMAP_CITY_CLOCK           173
+#define IDD_ONLINE_CONNECT              174
+#define IDC_SERVER_ADDRESS              1001
+#define IDC_ONLINE_CONNECT              1002
+#define IDC_ONLINE_STATUS               1003
 
 // Next default values for new objects
 // 
 #ifdef APSTUDIO_INVOKED
 #ifndef APSTUDIO_READONLY_SYMBOLS
-#define _APS_NEXT_RESOURCE_VALUE        174
+#define _APS_NEXT_RESOURCE_VALUE        175
 #define _APS_NEXT_COMMAND_VALUE         40001
-#define _APS_NEXT_CONTROL_VALUE         1001
+#define _APS_NEXT_CONTROL_VALUE         1004
 #define _APS_NEXT_SYMED_VALUE           101
 #endif
 #endif
