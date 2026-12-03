@@ -49,14 +49,19 @@ static INT_PTR CALLBACK OnlineConnectDialog(HWND dialog, UINT msg, WPARAM wParam
     }
     case WM_COMMAND:
         if (LOWORD(wParam) == IDOK) {
-            char address[64];
-            if (!GetDlgItemTextA(dialog, IDC_SERVER_ADDRESS, address, sizeof(address))) {
+            char text[64]{};
+            GetDlgItemTextA(dialog, IDC_SERVER_ADDRESS, text, sizeof(text));
+            const std::string address(text);
+            constexpr char whitespace[] = " \t\r\n";
+            const auto first = address.find_first_not_of(whitespace);
+            if (first == std::string::npos) {
                 MessageBox(dialog, L"서버 IPv4 주소를 입력하세요.", L"온라인 접속", MB_OK | MB_ICONINFORMATION);
                 SetFocus(GetDlgItem(dialog, IDC_SERVER_ADDRESS));
                 return TRUE;
             }
             auto savedAddress = reinterpret_cast<std::string*>(GetWindowLongPtr(dialog, DWLP_USER));
-            *savedAddress = address;
+            const auto last = address.find_last_not_of(whitespace);
+            *savedAddress = address.substr(first, last - first + 1);
             EndDialog(dialog, IDOK);
             return TRUE;
         }
@@ -750,7 +755,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 KillTimer(hWnd, kOnlineTimer);
                 onlineConnection.reset();
                 clearOnlineDisplay();
-                if (onlineMatchId) {
+                if (onlineMatchId || previousMatchId) {
                     ResourceManager::SetBitmap(BitmapID::Player1Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
                     ResourceManager::SetBitmap(BitmapID::Player2Moving, LoadBitmap(g_hInst, MAKEINTRESOURCE(IDB_BITMAP_PLAYER)));
                 }
