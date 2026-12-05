@@ -74,6 +74,16 @@ static INT_PTR CALLBACK OnlineConnectDialog(HWND dialog, UINT msg, WPARAM wParam
     return FALSE;
 }
 
+static const wchar_t* PeerLeaveText(network::LeaveReason reason) {
+    switch (reason) {
+    case network::LeaveReason::Closed: return L"상대방 연결 종료";
+    case network::LeaveReason::TransportError: return L"상대방 연결 오류";
+    case network::LeaveReason::Timeout: return L"상대방 응답 시간 초과";
+    case network::LeaveReason::ProtocolError: return L"상대방 프로토콜 오류";
+    }
+    return L"상대방 연결 종료";
+}
+
 constexpr UINT_PTR kOnlineTimer = 3;
 constexpr ULONGLONG kManualResyncSpacingMs = 1100;
 constexpr ULONGLONG kManualResyncTimeoutMs = 4500;
@@ -408,9 +418,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (roomState.empty()) return;
             const auto title = std::wstring(L"CrazyArcade Online | ") +
                 cancelNotice +
-                (peerLeftNotice ? (peerLeaveReason == LeaveReason::Timeout ? L"상대방 응답 시간 초과 | " :
-                    peerLeaveReason == LeaveReason::ProtocolError ? L"상대방 프로토콜 오류 | " :
-                    peerLeaveReason == LeaveReason::TransportError ? L"상대방 연결 오류 | " : L"상대방 연결 종료 | ") : L"") +
+                (peerLeftNotice ? std::wstring(PeerLeaveText(peerLeaveReason)) + L" | " : L"") +
                 L"P" + std::to_wstring(onlinePlayerId) +
                 L" | " + std::to_wstring(roomState[0]) + L"/2 | map " + std::to_wstring(roomState[3]) +
                 L" | ready " + std::to_wstring(roomState[1]) + L"/" + std::to_wstring(roomState[2]) +
@@ -712,7 +720,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         peerLeftNotice = true;
                         peerLeaveReason = static_cast<LeaveReason>(payload[1]);
                         clearCityHits();
-                        redraw |= walkPreviewDirection != DIR_NONE;
+                        redraw = true;
                         walkPreviewDirection = DIR_NONE;
                         if (!onlineMatchId) showLobby();
                     }
@@ -1646,14 +1654,19 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 SelectObject(gameEndDC, oldGameEndBitmap);
                 DeleteDC(gameEndDC);
             }
+            const wchar_t* onlineNotice = nullptr;
             if (onlineConnection && onlineMatchId && resyncNotice != ManualResyncNotice::Hidden) {
+                onlineNotice = resyncNotice == ManualResyncNotice::Pending ? L"게임 상태 동기화 중..." :
+                    resyncNotice == ManualResyncNotice::Applied ? L"최신 게임 상태를 적용했습니다" :
+                    L"상태 복구 응답 대기 시간이 초과되었습니다";
+            } else if (onlineConnection && game_started && !onlineMatchId && peerLeftNotice) {
+                onlineNotice = PeerLeaveText(peerLeaveReason);
+            }
+            if (onlineNotice) {
                 RECT client{};
                 GetClientRect(hWnd, &client);
                 const int centerX = (std::min)(client.right, 1500L) / 2;
-                const wchar_t* notice = resyncNotice == ManualResyncNotice::Pending ? L"게임 상태 동기화 중..." :
-                    resyncNotice == ManualResyncNotice::Applied ? L"최신 게임 상태를 적용했습니다" :
-                    L"상태 복구 응답 대기 시간이 초과되었습니다";
-                DrawOutlinedText(mem, centerX, 18, notice, true);
+                DrawOutlinedText(mem, centerX, 18, onlineNotice, true);
             }
             BitBlt(hdc, 0, 0, 1500, 900, mem, 0, 0, SRCCOPY);
             SelectObject(mem, oldBmp);
