@@ -74,7 +74,29 @@ static INT_PTR CALLBACK OnlineConnectDialog(HWND dialog, UINT msg, WPARAM wParam
     return FALSE;
 }
 
+static SIZE StartScreenSize(HWND window) {
+    RECT client{};
+    GetClientRect(window, &client);
+    return {(std::min)(client.right, 1500L), (std::min)(client.bottom, 900L)};
+}
+
+static const wchar_t* PeerLeaveText(network::LeaveReason reason) {
+    switch (reason) {
+    case network::LeaveReason::Closed: return L"상대방 연결 종료";
+    case network::LeaveReason::TransportError: return L"상대방 연결 오류";
+    case network::LeaveReason::Timeout: return L"상대방 응답 시간 초과";
+    case network::LeaveReason::ProtocolError: return L"상대방 프로토콜 오류";
+    }
+    return L"상대방 연결 종료";
+}
+
 constexpr UINT_PTR kOnlineTimer = 3;
+constexpr ULONGLONG kManualResyncSpacingMs = 1100;
+constexpr ULONGLONG kManualResyncTimeoutMs = 4500;
+constexpr ULONGLONG kResyncNoticeMs = 2200;
+constexpr unsigned kManualResyncAttempts = 2;
+
+enum class ManualResyncNotice { Hidden, Pending, Applied, TimedOut };
 constexpr ULONGLONG kOnlineWalkPreviewMs = 100;
 
 static bool CanPreviewOnlineWalk(const Player& player, int direction,
@@ -297,7 +319,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
     static network::MapItemState onlineMap;
     static network::BombFrame onlineBombFrame;
     static std::uint32_t fullStateSequence = 0;
-    static ULONGLONG nextResync = 0;
+    static ULONGLONG nextResync = 0, nextManualResync = 0, resyncNoticeUntil = 0;
+    static ManualResyncNotice resyncNotice = ManualResyncNotice::Hidden;
+    static unsigned manualResyncAttempts = 0;
     static ULONGLONG nextHeartbeat = 0, lastHeartbeatReply = 0;
     static bool recoveryPending = false;
     static bool serverTimedOut = false;
@@ -334,6 +358,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             onlineConnection->Stop();
             return false;
         };
+        const auto requestFullState = [&](ULONGLONG now) {
+            if (!send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick))) return false;
+            nextManualResync = now + kManualResyncSpacingMs;
+            return true;
+        };
         const auto clearCityHits = [&] {
             lastCityHit = 0;
             cityHitUntil[0] = cityHitUntil[1] = cityHitSoundUntil = 0;
@@ -356,7 +385,9 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             game_winner = 0;
             rematchReady[0] = rematchReady[1] = rematchRequested = false;
             inputSequence = playerTick = fullStateSequence = 0;
-            nextResync = 0;
+            nextResync = nextManualResync = resyncNoticeUntil = 0;
+            resyncNotice = ManualResyncNotice::Hidden;
+            manualResyncAttempts = 0;
             recoveryPending = false;
             sentDirection = kInputNone;
             walkPreviewDirection = DIR_NONE;
@@ -393,9 +424,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
             if (roomState.empty()) return;
             const auto title = std::wstring(L"CrazyArcade Online | ") +
                 cancelNotice +
-                (peerLeftNotice ? (peerLeaveReason == LeaveReason::Timeout ? L"상대방 응답 시간 초과 | " :
-                    peerLeaveReason == LeaveReason::ProtocolError ? L"상대방 프로토콜 오류 | " :
-                    peerLeaveReason == LeaveReason::TransportError ? L"상대방 연결 오류 | " : L"상대방 연결 종료 | ") : L"") +
+                (peerLeftNotice ? std::wstring(PeerLeaveText(peerLeaveReason)) + L" | " : L"") +
                 L"P" + std::to_wstring(onlinePlayerId) +
                 L" | " + std::to_wstring(roomState[0]) + L"/2 | map " + std::to_wstring(roomState[3]) +
                 L" | ready " + std::to_wstring(roomState[1]) + L"/" + std::to_wstring(roomState[2]) +
@@ -424,8 +453,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         case WM_KEYDOWN:
         case WM_KEYUP: {
             const bool firstKeyDown = msg == WM_KEYDOWN && !(lParam & (1L << 30));
-            if (msg == WM_KEYDOWN && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
-                send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
+            if (firstKeyDown && wParam == VK_F5 && onlineMatchId && (onlinePlaying || game_end)) {
+                if (resyncNotice != ManualResyncNotice::Pending) {
+                    resyncNotice = ManualResyncNotice::Pending;
+                    resyncNoticeUntil = GetTickCount64() + kManualResyncTimeoutMs;
+                    manualResyncAttempts = 0;
+                    InvalidateRect(hWnd, nullptr, FALSE);
+                }
                 return 0;
             }
             if (onlinePlaying) {
@@ -473,11 +507,24 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                 serverTimedOut = true;
                 onlineConnection->Stop();
             }
-            if (onlineMatchId && (onlinePlaying || game_end) && now >= nextResync) {
-                send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
+            bool redraw = false, invalid = false;
+            if (resyncNotice != ManualResyncNotice::Hidden && now >= resyncNoticeUntil) {
+                if (resyncNotice == ManualResyncNotice::Pending) {
+                    resyncNotice = ManualResyncNotice::TimedOut;
+                    resyncNoticeUntil = now + kResyncNoticeMs;
+                } else {
+                    resyncNotice = ManualResyncNotice::Hidden;
+                }
+                redraw = true;
+            }
+            const bool manualRequestDue = resyncNotice == ManualResyncNotice::Pending &&
+                manualResyncAttempts < kManualResyncAttempts;
+            // A queued manual request uses the next eligible send in place of a scheduled poll.
+            if (onlineMatchId && (onlinePlaying || game_end) &&
+                now >= (manualRequestDue ? nextManualResync : nextResync)) {
+                if (requestFullState(now) && manualRequestDue) ++manualResyncAttempts;
                 nextResync = now + (recoveryPending ? 1000 : 3000);
             }
-            bool redraw = false, invalid = false;
             std::wstring rejection;
             for (const auto& packet : onlineConnection->TakeReceived()) {
                 const auto id = packet.header.matchId;
@@ -566,7 +613,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     if (invalid || frame.sequence <= onlineBombFrame.sequence) break;
                     if (HasSequenceGap(onlineBombFrame.sequence, frame.sequence)) {
                         recoveryPending = true;
-                        send(PacketType::CS_RESYNC, onlineMatchId, ResyncPayload(playerTick));
+                        requestFullState(now);
                         nextResync = now + 1000;
                     }
                     bool placed = false, exploded = false;
@@ -641,6 +688,11 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         onlinePlaying = true;
                     }
                     if (!selected_stage) selected_stage = onlineMap.stage;
+                    if (resyncNotice == ManualResyncNotice::Pending && manualResyncAttempts) {
+                        // Automatic and manual requests share a reply, so report the applied state only.
+                        resyncNotice = ManualResyncNotice::Applied;
+                        resyncNoticeUntil = now + kResyncNoticeMs;
+                    }
                     redraw = true;
                     break;
                 }
@@ -674,7 +726,7 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                         peerLeftNotice = true;
                         peerLeaveReason = static_cast<LeaveReason>(payload[1]);
                         clearCityHits();
-                        redraw |= walkPreviewDirection != DIR_NONE;
+                        redraw = true;
                         walkPreviewDirection = DIR_NONE;
                         if (!onlineMatchId) showLobby();
                     }
@@ -830,10 +882,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_SIZE: {
-        const int top = (std::max)(12, (std::min)(690, HIWORD(lParam) - 58));
+        const int height = HIWORD(lParam);
+        const bool compact = height < 520;
+        const int top = compact ? 12 : (std::min)(690, height - 58);
         SetWindowPos(onlineButton, nullptr, 24, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         const int statusWidth = (std::max)(0, (std::min)(220, LOWORD(lParam) - 48));
-        SetWindowPos(onlineStatus, nullptr, 24, (std::max)(0, top - 54), statusWidth, 48, SWP_NOZORDER | SWP_NOACTIVATE);
+        const int statusTop = compact ? top + 46 : top - 54;
+        SetWindowPos(onlineStatus, nullptr, 24, statusTop, statusWidth, 48, SWP_NOZORDER | SWP_NOACTIVATE);
         break;
     }
     case WM_COMMAND:
@@ -1187,8 +1242,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     }
     case WM_LBUTTONDOWN: {
-        const POINT click{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-        // These bounds match the buttons in the 1500 x 900 login image.
+        const SIZE startScreen = StartScreenSize(hWnd);
+        const POINT click{MulDiv(static_cast<short>(LOWORD(lParam)), 1500, startScreen.cx),
+            MulDiv(static_cast<short>(HIWORD(lParam)), 900, startScreen.cy)};
+        // Map the displayed start screen back to the button bounds in its original layout.
         constexpr RECT startButton{270, 620, 448, 798};
         constexpr RECT exitButton{1052, 620, 1240, 798};
         if (!game_started && PtInRect(&startButton, click)) {
@@ -1375,7 +1432,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				HBITMAP loginBitmap = ResourceManager::GetBitmap(BitmapID::GameLogin);
 				HDC loginDC = CreateCompatibleDC(mem);
 				HBITMAP oldLoginBitmap = (HBITMAP)SelectObject(loginDC, loginBitmap);
-				StretchBlt(mem, 0, 0, 1500, 900, loginDC, 0, 0, 800, 600, SRCCOPY);
+				const SIZE startScreen = StartScreenSize(hWnd);
+                StretchBlt(mem, 0, 0, startScreen.cx, startScreen.cy, loginDC, 0, 0, 800, 600, SRCCOPY);
 				SelectObject(loginDC, oldLoginBitmap);
 				DeleteDC(loginDC);
 			
@@ -1607,6 +1665,20 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
                     DrawOutlinedText(mem, 500, 600,L"다시 시작하려면 R을 누르시오 .");
                 SelectObject(gameEndDC, oldGameEndBitmap);
                 DeleteDC(gameEndDC);
+            }
+            const wchar_t* onlineNotice = nullptr;
+            if (onlineConnection && onlineMatchId && resyncNotice != ManualResyncNotice::Hidden) {
+                onlineNotice = resyncNotice == ManualResyncNotice::Pending ? L"게임 상태 동기화 중..." :
+                    resyncNotice == ManualResyncNotice::Applied ? L"최신 게임 상태를 적용했습니다" :
+                    L"상태 복구 응답 대기 시간이 초과되었습니다";
+            } else if (onlineConnection && game_started && !onlineMatchId && peerLeftNotice) {
+                onlineNotice = PeerLeaveText(peerLeaveReason);
+            }
+            if (onlineNotice) {
+                RECT client{};
+                GetClientRect(hWnd, &client);
+                const int centerX = (std::min)(client.right, 1500L) / 2;
+                DrawOutlinedText(mem, centerX, 18, onlineNotice, true);
             }
             BitBlt(hdc, 0, 0, 1500, 900, mem, 0, 0, SRCCOPY);
             SelectObject(mem, oldBmp);
