@@ -74,6 +74,12 @@ static INT_PTR CALLBACK OnlineConnectDialog(HWND dialog, UINT msg, WPARAM wParam
     return FALSE;
 }
 
+static SIZE StartScreenSize(HWND window) {
+    RECT client{};
+    GetClientRect(window, &client);
+    return {(std::min)(client.right, 1500L), (std::min)(client.bottom, 900L)};
+}
+
 static const wchar_t* PeerLeaveText(network::LeaveReason reason) {
     switch (reason) {
     case network::LeaveReason::Closed: return L"상대방 연결 종료";
@@ -876,10 +882,13 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         return 0;
     }
     case WM_SIZE: {
-        const int top = (std::max)(12, (std::min)(690, HIWORD(lParam) - 58));
+        const int height = HIWORD(lParam);
+        const bool compact = height < 520;
+        const int top = compact ? 12 : (std::min)(690, height - 58);
         SetWindowPos(onlineButton, nullptr, 24, top, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
         const int statusWidth = (std::max)(0, (std::min)(220, LOWORD(lParam) - 48));
-        SetWindowPos(onlineStatus, nullptr, 24, (std::max)(0, top - 54), statusWidth, 48, SWP_NOZORDER | SWP_NOACTIVATE);
+        const int statusTop = compact ? top + 46 : top - 54;
+        SetWindowPos(onlineStatus, nullptr, 24, statusTop, statusWidth, 48, SWP_NOZORDER | SWP_NOACTIVATE);
         break;
     }
     case WM_COMMAND:
@@ -1233,8 +1242,10 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
         break;
     }
     case WM_LBUTTONDOWN: {
-        const POINT click{static_cast<short>(LOWORD(lParam)), static_cast<short>(HIWORD(lParam))};
-        // These bounds match the buttons in the 1500 x 900 login image.
+        const SIZE startScreen = StartScreenSize(hWnd);
+        const POINT click{MulDiv(static_cast<short>(LOWORD(lParam)), 1500, startScreen.cx),
+            MulDiv(static_cast<short>(HIWORD(lParam)), 900, startScreen.cy)};
+        // Map the displayed start screen back to the button bounds in its original layout.
         constexpr RECT startButton{270, 620, 448, 798};
         constexpr RECT exitButton{1052, 620, 1240, 798};
         if (!game_started && PtInRect(&startButton, click)) {
@@ -1421,7 +1432,8 @@ LRESULT CALLBACK WndProc(HWND hWnd, UINT msg, WPARAM wParam, LPARAM lParam) {
 				HBITMAP loginBitmap = ResourceManager::GetBitmap(BitmapID::GameLogin);
 				HDC loginDC = CreateCompatibleDC(mem);
 				HBITMAP oldLoginBitmap = (HBITMAP)SelectObject(loginDC, loginBitmap);
-				StretchBlt(mem, 0, 0, 1500, 900, loginDC, 0, 0, 800, 600, SRCCOPY);
+				const SIZE startScreen = StartScreenSize(hWnd);
+                StretchBlt(mem, 0, 0, startScreen.cx, startScreen.cy, loginDC, 0, 0, 800, 600, SRCCOPY);
 				SelectObject(loginDC, oldLoginBitmap);
 				DeleteDC(loginDC);
 			
